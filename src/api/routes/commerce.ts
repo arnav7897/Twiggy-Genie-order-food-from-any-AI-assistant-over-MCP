@@ -123,7 +123,8 @@ export function createCommerceRouter(deps: {
           details: { issues: parsed.error.issues },
         });
       }
-      const updated = await cart.addItem(getAuthUser(res).id, parsed.data);
+      const user = getAuthUser(res);
+      const updated = await cart.addItem(user.id, parsed.data, new Date(), user);
       res.status(200).json({ cart: updated });
     } catch (err) {
       next(err);

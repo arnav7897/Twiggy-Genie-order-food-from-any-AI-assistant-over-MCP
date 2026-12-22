@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { type Db } from '../db/client.js';
+import { canonicalAllergens } from '../policy/allergens.js';
 import { AppError } from '../shared/errors.js';
 import { DietSchema, EvalTokenRequestSchema, type Diet } from '../shared/schemas.js';
 
@@ -206,13 +207,14 @@ export class AuthService {
     const passwordHash = await hashPassword(input.password, this.limiter);
     const userId = randomUUID();
     const email = input.email.toLowerCase();
+    const allergens = canonicalAllergens(input.allergens);
 
     try {
       const rows = await this.db`
         INSERT INTO users (id, email, password_hash, name, diet, allergens, city, lat, lng, budget, is_eval)
         VALUES (
           ${userId}, ${email}, ${passwordHash}, ${input.name}, ${input.diet},
-          ${input.allergens}, ${input.city}, ${input.lat ?? null}, ${input.lng ?? null},
+          ${allergens}, ${input.city}, ${input.lat ?? null}, ${input.lng ?? null},
           ${input.budget ?? null}, ${false}
         )
         RETURNING *
@@ -280,11 +282,13 @@ export class AuthService {
 
     const current = await this.getProfile(userId);
     const patch = parsed.data;
+    const nextAllergens =
+      patch.allergens !== undefined ? canonicalAllergens(patch.allergens) : current.allergens;
     const rows = await this.db`
       UPDATE users SET
         name = ${patch.name ?? current.name},
         diet = ${patch.diet ?? current.diet},
-        allergens = ${patch.allergens ?? current.allergens},
+        allergens = ${nextAllergens},
         city = ${patch.city ?? current.city},
         lat = ${patch.lat !== undefined ? patch.lat : current.lat},
         lng = ${patch.lng !== undefined ? patch.lng : current.lng},
@@ -312,11 +316,12 @@ export class AuthService {
 
     const input = parsed.data;
     const userId = randomUUID();
+    const allergens = canonicalAllergens(input.allergens ?? []);
     const rows = await this.db`
       INSERT INTO users (id, email, password_hash, name, diet, allergens, city, budget, is_eval)
       VALUES (
         ${userId}, ${null}, ${null}, ${'Eval User'}, ${input.diet},
-        ${input.allergens ?? []}, ${input.city}, ${input.budget ?? null}, ${true}
+        ${allergens}, ${input.city}, ${input.budget ?? null}, ${true}
       )
       RETURNING *
     `;

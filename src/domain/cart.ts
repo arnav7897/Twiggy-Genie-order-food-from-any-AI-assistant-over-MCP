@@ -1,4 +1,6 @@
 import { type Db } from '../db/client.js';
+import { canonicalAllergens } from '../policy/allergens.js';
+import { checkDishSafety, findSafeAlternatives, type PolicyProfile } from '../policy/engine.js';
 import { AppError } from '../shared/errors.js';
 import { QtySchema } from '../shared/schemas.js';
 import { isRestaurantOpen, parseOpenHours, type CatalogueIndex } from './catalogue.js';
@@ -87,6 +89,7 @@ export class CartService {
       exclude?: string[];
     },
     now = new Date(),
+    profile?: PolicyProfile,
   ): Promise<CartView> {
     const qtyParsed = QtySchema.safeParse(input.quantity ?? 1);
     if (!qtyParsed.success) {
@@ -120,9 +123,7 @@ export class CartService {
       });
     }
 
-    const extraExclusions = (input.exclude ?? [])
-      .map((s) => s.normalize('NFKC').trim().toLowerCase())
-      .filter((s) => s.length > 0);
+    const extraExclusions = canonicalAllergens(input.exclude ?? []);
 
     return this.db.begin(async (tx) => {
       await tx`
@@ -159,6 +160,49 @@ export class CartService {
         exclusions = [];
       }
 
+      const mergedExclusions = canonicalAllergens([...exclusions, ...extraExclusions]);
+
+      if (profile) {
+        const safety = checkDishSafety(dish, profile, mergedExclusions);
+        if (!safety.safe) {
+          const alternatives = findSafeAlternatives(
+            this.catalogue.getDishesForRestaurant(dish.restaurant_id),
+            profile,
+            mergedExclusions,
+            dish.id,
+            3,
+          );
+          if (safety.code === 'DIET_CONFLICT') {
+            throw new AppError(
+              'DIET_CONFLICT',
+              `Dish "${dish.name}" (${safety.dish_veg_type}) is not allowed for ${safety.diet} diet`,
+              {
+                hint: 'Choose one of the safe alternatives.',
+                details: {
+                  dish_id: dish.id,
+                  diet: safety.diet,
+                  dish_veg_type: safety.dish_veg_type,
+                  alternatives,
+                },
+              },
+            );
+          }
+          throw new AppError(
+            'ALLERGEN_CONFLICT',
+            `Dish "${dish.name}" conflicts with allergen/exclusion: ${safety.allergen}`,
+            {
+              hint: 'Choose one of the safe alternatives.',
+              details: {
+                dish_id: dish.id,
+                allergen: safety.allergen,
+                reason: safety.reason,
+                alternatives,
+              },
+            },
+          );
+        }
+      }
+
       currentRestId = dish.restaurant_id;
       const existingIdx = items.findIndex((i) => i.dish_id === dish.id);
       if (existingIdx >= 0) {
@@ -191,7 +235,6 @@ export class CartService {
         });
       }
 
-      const mergedExclusions = [...new Set([...exclusions, ...extraExclusions])];
       const itemsJson = JSON.stringify(items);
 
       const updated = await tx`

@@ -165,8 +165,8 @@ describe.skipIf(!runIntegration)('Phase 1 Commerce REST API + Neon integration',
 
     const rA = listRes.body.restaurants[0].id as string;
     const rB = listRes.body.restaurants[1].id as string;
-    const menuA = await request(app).get(`/api/restaurants/${rA}/menu`);
-    const menuB = await request(app).get(`/api/restaurants/${rB}/menu`);
+    const menuA = await request(app).get(`/api/restaurants/${rA}/menu?veg=true`);
+    const menuB = await request(app).get(`/api/restaurants/${rB}/menu?veg=true`);
     expect(menuA.status).toBe(200);
     const dishA = menuA.body.dishes[0].id as string;
     const dishB = menuB.body.dishes[0].id as string;
@@ -222,7 +222,7 @@ describe.skipIf(!runIntegration)('Phase 1 Commerce REST API + Neon integration',
 
     const restRes = await request(app).get('/api/restaurants?city=Bengaluru&limit=2');
     const rA = restRes.body.restaurants[0].id as string;
-    const menuA = await request(app).get(`/api/restaurants/${rA}/menu`);
+    const menuA = await request(app).get(`/api/restaurants/${rA}/menu?veg=true`);
     const dishA = menuA.body.dishes[0].id as string;
 
     await request(app)
@@ -288,7 +288,7 @@ describe.skipIf(!runIntegration)('Phase 1 Commerce REST API + Neon integration',
 
     const restRes = await request(fastApp).get('/api/restaurants?city=Bengaluru&limit=1');
     const rA = restRes.body.restaurants[0].id as string;
-    const menuA = await request(fastApp).get(`/api/restaurants/${rA}/menu`);
+    const menuA = await request(fastApp).get(`/api/restaurants/${rA}/menu?veg=true`);
     const dishA = menuA.body.dishes[0].id as string;
 
     await request(fastApp)
