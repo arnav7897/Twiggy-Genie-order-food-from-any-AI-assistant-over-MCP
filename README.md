@@ -53,7 +53,7 @@ curl -si -X POST http://localhost:8080/mcp -H 'content-type: application/json' -
 
 See [ARCHITECTURE.md](./ARCHITECTURE.md) for Mermaid diagrams, state machine, and concurrency details, and [docs/DATA_PROFILE.md](./docs/DATA_PROFILE.md) for dataset findings.
 
-## `/api/eval/token` Guide *(Phase 1 — planned contract)*
+## `/api/eval/token` Guide
 
 Test harnesses mint a passwordless synthetic user and 256-bit Bearer token (stored as SHA-256; purged after 24 h):
 
@@ -149,7 +149,7 @@ Protocol failures use JSON-RPC codes (`-32700` parse, `-32600` invalid request /
 | Phase | Scope | Status |
 |---|---|---|
 | **0** | Foundations, dataset profile, R1/R2/R5 stubs, stateless `/mcp`, CI, Docker | Local done · AWS manual pending |
-| **1** | Seed + injection rewrite, scrypt auth, Commerce REST API, lazy simulator | Pending |
+| **1** | Seed + injection rewrite, scrypt auth, Commerce REST API, lazy simulator | Local + Neon done · EC2 restart pending AWS |
 | **2** | Policy Engine, 8 MCP tools, confirmation gate, conformance suite | Pending |
 | **3** | Genie orchestrator (router, planner, bounded loop) + React SPA | Pending |
 | **4–5** | Eval harness, 10-user load test, Hinglish/weather bonus, final deploy | Pending |

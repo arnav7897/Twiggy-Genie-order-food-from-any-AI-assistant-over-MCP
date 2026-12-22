@@ -1,20 +1,24 @@
-import { createHash, timingSafeEqual } from 'node:crypto';
 import express, { type Express, type RequestHandler } from 'express';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { pingDb, type Db } from '../db/client.js';
+import type { AuthService } from '../domain/auth.js';
+import type { CartService } from '../domain/cart.js';
+import type { CatalogueIndex } from '../domain/catalogue.js';
+import type { OrderService } from '../domain/orders.js';
 import { createMcpServer } from '../mcp/server.js';
 import { AppError, errorMiddleware } from '../shared/errors.js';
+import { requireMcpBearer, safeEqual } from './middleware/auth.js';
+import { createAuthRouter } from './routes/auth.js';
+import { createCommerceRouter } from './routes/commerce.js';
 
 export interface AppOptions {
+  db?: Db;
+  catalogue?: CatalogueIndex;
+  auth?: AuthService;
+  cart?: CartService;
+  orders?: OrderService;
   devToken?: string;
   originSecret?: string;
-}
-
-function sha256(value: string): Buffer {
-  return createHash('sha256').update(value).digest();
-}
-
-function safeEqual(a: string, b: string): boolean {
-  return timingSafeEqual(sha256(a), sha256(b));
 }
 
 function requireOriginSecret(secret: string): RequestHandler {
@@ -22,24 +26,6 @@ function requireOriginSecret(secret: string): RequestHandler {
     const header = req.header('x-origin-secret');
     if (!header || !safeEqual(header, secret)) {
       next(new AppError('FORBIDDEN', 'Forbidden origin', { hint: 'Route traffic through CloudFront.' }));
-      return;
-    }
-    next();
-  };
-}
-
-function requireBearer(devToken: string | undefined): RequestHandler {
-  return (req, _res, next) => {
-    // shortcut: Phase 0 checks static MCP_DEV_TOKEN; Phase 1 replaces with SHA-256 DB token lookup
-    const auth = req.header('authorization');
-    const match = auth ? /^Bearer\s+(\S+)$/i.exec(auth.trim()) : null;
-    const token = match?.[1];
-    if (!devToken || !token || !safeEqual(token, devToken)) {
-      next(
-        new AppError('UNAUTHENTICATED', 'Missing or invalid Bearer token', {
-          hint: 'Send Authorization: Bearer <token>.',
-        }),
-      );
       return;
     }
     next();
@@ -73,13 +59,38 @@ export function createApp(opts: AppOptions = {}): Express {
     });
   });
 
+  app.get('/readyz', async (_req, res) => {
+    if (!opts.db) {
+      res.status(503).json({ ok: false, reason: 'database_not_configured' });
+      return;
+    }
+    const ok = await pingDb(opts.db);
+    res.status(ok ? 200 : 503).json({ ok });
+  });
+
   if (originSecret) {
     app.use(requireOriginSecret(originSecret));
   }
 
+  if (opts.auth) {
+    app.use('/api', createAuthRouter(opts.auth));
+  }
+
+  if (opts.auth && opts.catalogue && opts.cart && opts.orders) {
+    app.use(
+      '/api',
+      createCommerceRouter({
+        auth: opts.auth,
+        catalogue: opts.catalogue,
+        cart: opts.cart,
+        orders: opts.orders,
+      }),
+    );
+  }
+
   app.post(
     '/mcp',
-    requireBearer(devToken),
+    requireMcpBearer(opts.auth, devToken),
     requireJsonContentType,
     express.json({ limit: '100kb' }),
     async (req, res, next) => {

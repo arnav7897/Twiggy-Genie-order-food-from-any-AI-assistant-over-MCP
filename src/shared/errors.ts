@@ -130,7 +130,7 @@ function fromExpressBodyError(err: unknown): AppError | null {
   return null;
 }
 
-export const errorMiddleware: ErrorRequestHandler = (err, _req, res, next) => {
+export const errorMiddleware: ErrorRequestHandler = (err, req, res, next) => {
   if (res.headersSent) {
     next(err);
     return;
@@ -141,7 +141,12 @@ export const errorMiddleware: ErrorRequestHandler = (err, _req, res, next) => {
     if (mapped.code === 'UNAUTHENTICATED') {
       res.setHeader('WWW-Authenticate', 'Bearer');
     }
-    if (mapped.jsonRpc !== undefined) {
+    if (mapped.code === 'AUTH_BUSY' || mapped.code === 'RATE_LIMITED') {
+      const retryAfter =
+        typeof mapped.details.retry_after === 'number' ? mapped.details.retry_after : 2;
+      res.setHeader('Retry-After', String(retryAfter));
+    }
+    if (mapped.jsonRpc !== undefined && req.path === '/mcp') {
       res.status(mapped.http).json({
         jsonrpc: '2.0',
         id: null,
