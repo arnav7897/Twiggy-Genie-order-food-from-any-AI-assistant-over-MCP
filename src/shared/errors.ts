@@ -141,6 +141,11 @@ export const errorMiddleware: ErrorRequestHandler = (err, _req, res, next) => {
     if (mapped.code === 'UNAUTHENTICATED') {
       res.setHeader('WWW-Authenticate', 'Bearer');
     }
+    if (mapped.code === 'AUTH_BUSY' || mapped.code === 'RATE_LIMITED') {
+      const retryAfter =
+        typeof mapped.details.retry_after === 'number' ? mapped.details.retry_after : 2;
+      res.setHeader('Retry-After', String(retryAfter));
+    }
     if (mapped.jsonRpc !== undefined) {
       res.status(mapped.http).json({
         jsonrpc: '2.0',
