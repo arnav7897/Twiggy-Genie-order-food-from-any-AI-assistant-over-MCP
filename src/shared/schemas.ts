@@ -147,7 +147,7 @@ export const PreviewOrderInputSchema = z.object({
 });
 
 export const PlaceOrderInputSchema = z.object({
-  confirmation_id: z.string().trim().min(1),
+  confirmation_id: z.string().trim().optional(),
   acknowledge_high_value: z.boolean().optional(),
 });
 

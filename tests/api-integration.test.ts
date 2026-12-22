@@ -6,6 +6,7 @@ import { migrate } from '../src/db/migrate.js';
 import { AuthService } from '../src/domain/auth.js';
 import { CartService } from '../src/domain/cart.js';
 import { CatalogueIndex } from '../src/domain/catalogue.js';
+import { ConfirmationService } from '../src/domain/confirmation.js';
 import { OrderService } from '../src/domain/orders.js';
 import { loadEnv } from '../src/shared/env.js';
 
@@ -19,6 +20,7 @@ describe.skipIf(!runIntegration)('Phase 1 Commerce REST API + Neon integration',
   let catalogue: CatalogueIndex;
   let auth: AuthService;
   let cart: CartService;
+  let confirmation: ConfirmationService;
   let orders: OrderService;
   let app: ReturnType<typeof createApp>;
   const createdUserIds: string[] = [];
@@ -29,8 +31,9 @@ describe.skipIf(!runIntegration)('Phase 1 Commerce REST API + Neon integration',
     catalogue = await CatalogueIndex.fromDb(db);
     auth = new AuthService(db, process.env.TOKEN_PEPPER ?? 'test-pepper');
     cart = new CartService(db, catalogue);
+    confirmation = new ConfirmationService(db, catalogue, auth, cart, 1);
     orders = new OrderService(db, catalogue, 1);
-    app = createApp({ db, catalogue, auth, cart, orders });
+    app = createApp({ db, catalogue, auth, cart, confirmation, orders });
   }, 30_000);
 
   afterAll(async () => {
@@ -280,7 +283,7 @@ describe.skipIf(!runIntegration)('Phase 1 Commerce REST API + Neon integration',
 
   it('rejects late cancel once PREPARING and streams SSE updates to DELIVERED', async () => {
     const fastOrders = new OrderService(db, catalogue, 2000);
-    const fastApp = createApp({ db, catalogue, auth, cart, orders: fastOrders });
+    const fastApp = createApp({ db, catalogue, auth, cart, confirmation, orders: fastOrders });
 
     const u = await request(fastApp).post('/api/eval/token').send({ diet: 'veg', city: 'Bengaluru' });
     createdUserIds.push(u.body.user.id);
