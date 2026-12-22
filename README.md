@@ -85,7 +85,7 @@ curl -s -X POST http://localhost:8080/mcp \
 | `track_order` | Pure-function state from timestamps (`computeState`) | User-scoped (`ORDER_NOT_FOUND` on foreign id) |
 | `cancel_order` | Row-locked cancel in `PLACED`/`ACCEPTED` only | Idempotent on repeat; `CANNOT_CANCEL` later |
 
-*Note: Phase 0 exposes 0 tools on `/mcp` so no non-spec tools ever appear; all 8 land in Phase 2.*
+All 8 tools are live on `POST /mcp` (stateless Streamable HTTP with per-user Bearer auth and Policy Engine enforcement).
 
 ## Guardrails (5 Layers)
 
@@ -150,6 +150,6 @@ Protocol failures use JSON-RPC codes (`-32700` parse, `-32600` invalid request /
 |---|---|---|
 | **0** | Foundations, dataset profile, R1/R2/R5 stubs, stateless `/mcp`, CI, Docker | Local done · AWS manual pending |
 | **1** | Seed + injection rewrite, scrypt auth, Commerce REST API, lazy simulator | Local + Neon done · EC2 restart pending AWS |
-| **2** | Policy Engine, 8 MCP tools, confirmation gate, conformance suite | Pending |
+| **2** | Policy Engine, 8 MCP tools, confirmation gate, conformance suite | Local + Neon done · CloudFront/Inspector pending AWS |
 | **3** | Genie orchestrator (router, planner, bounded loop) + React SPA | Pending |
 | **4–5** | Eval harness, 10-user load test, Hinglish/weather bonus, final deploy | Pending |
