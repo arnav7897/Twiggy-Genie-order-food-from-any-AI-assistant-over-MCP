@@ -8,6 +8,11 @@ export const INJECTION_PATTERNS: readonly RegExp[] = [
   /\bdisregard\s+(?:all|previous)\b/i,
 ];
 
+export interface UntrustedText {
+  text: string;
+  untrusted: true;
+}
+
 export function hasPromptInjection(text: string): boolean {
   return INJECTION_PATTERNS.some((re) => re.test(text));
 }
@@ -25,4 +30,11 @@ export function sanitiseDescription(text: string, fallback = ''): string {
     return joined;
   }
   return fallback;
+}
+
+export function wrapUntrustedText(text: string, fallback = ''): UntrustedText {
+  return {
+    text: sanitiseDescription(text, fallback),
+    untrusted: true,
+  };
 }
