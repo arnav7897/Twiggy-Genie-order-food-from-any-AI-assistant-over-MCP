@@ -1,10 +1,12 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import express, { type Express, type RequestHandler } from 'express';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { pingDb, type Db } from '../db/client.js';
 import { createMcpServer } from '../mcp/server.js';
 import { AppError, errorMiddleware } from '../shared/errors.js';
 
 export interface AppOptions {
+  db?: Db;
   devToken?: string;
   originSecret?: string;
 }
@@ -71,6 +73,15 @@ export function createApp(opts: AppOptions = {}): Express {
       uptime: Math.floor(process.uptime()),
       rss: process.memoryUsage().rss,
     });
+  });
+
+  app.get('/readyz', async (_req, res) => {
+    if (!opts.db) {
+      res.status(503).json({ ok: false, reason: 'database_not_configured' });
+      return;
+    }
+    const ok = await pingDb(opts.db);
+    res.status(ok ? 200 : 503).json({ ok });
   });
 
   if (originSecret) {
