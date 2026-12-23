@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 import express, { type Express, type RequestHandler } from 'express';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { pingDb, type Db } from '../db/client.js';
@@ -6,12 +8,14 @@ import type { CartService } from '../domain/cart.js';
 import type { CatalogueIndex } from '../domain/catalogue.js';
 import type { ConfirmationService } from '../domain/confirmation.js';
 import type { OrderService } from '../domain/orders.js';
+import { type LlmClient } from '../genie/llm.js';
 import { createMcpServer } from '../mcp/server.js';
 import { isToolName, TOOL_SCHEMAS, validateToolArgs } from '../mcp/tools.js';
 import { AppError, errorMiddleware, toEnvelope, toMcpToolError } from '../shared/errors.js';
 import { TOOL_NAMES } from '../shared/schemas.js';
 import { requireMcpBearer, safeEqual } from './middleware/auth.js';
 import { createAuthRouter } from './routes/auth.js';
+import { createChatRouter } from './routes/chat.js';
 import { createCommerceRouter } from './routes/commerce.js';
 
 export interface AppOptions {
@@ -21,8 +25,10 @@ export interface AppOptions {
   cart?: CartService;
   confirmation?: ConfirmationService;
   orders?: OrderService;
+  llm?: LlmClient;
   devToken?: string;
   originSecret?: string;
+  webDistDir?: string;
 }
 
 function requireOriginSecret(secret: string): RequestHandler {
@@ -88,6 +94,20 @@ export function createApp(opts: AppOptions = {}): Express {
         catalogue: opts.catalogue,
         cart: opts.cart,
         orders: opts.orders,
+      }),
+    );
+  }
+
+  if (opts.auth && opts.catalogue && opts.cart && opts.confirmation && opts.orders && opts.llm) {
+    app.use(
+      '/api',
+      createChatRouter({
+        auth: opts.auth,
+        catalogue: opts.catalogue,
+        cart: opts.cart,
+        confirmation: opts.confirmation,
+        orders: opts.orders,
+        llm: opts.llm,
       }),
     );
   }
@@ -185,6 +205,14 @@ export function createApp(opts: AppOptions = {}): Express {
       }),
     );
   });
+
+  const webDistDir = opts.webDistDir ?? resolve(process.cwd(), 'web/dist');
+  if (existsSync(webDistDir)) {
+    app.use(express.static(webDistDir));
+    app.get(/^(?!\/(?:api|mcp|healthz|readyz)(?:\/|$)).*/, (_req, res) => {
+      res.sendFile(resolve(webDistDir, 'index.html'));
+    });
+  }
 
   app.use((_req, _res, next) => {
     next(new AppError('NOT_FOUND', 'Route not found', { hint: 'Check the request path.' }));

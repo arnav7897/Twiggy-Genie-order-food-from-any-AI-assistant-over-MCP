@@ -7,6 +7,7 @@ import { CartService } from './domain/cart.js';
 import { CatalogueIndex } from './domain/catalogue.js';
 import { ConfirmationService } from './domain/confirmation.js';
 import { OrderService } from './domain/orders.js';
+import { GatewayLlmClient } from './genie/llm.js';
 import { loadEnv } from './shared/env.js';
 
 loadEnv();
@@ -35,7 +36,8 @@ if (databaseUrl) {
   const cart = new CartService(db, catalogue);
   const confirmation = new ConfirmationService(db, catalogue, auth, cart, simSpeed);
   const orders = new OrderService(db, catalogue, simSpeed);
-  app = createApp({ db, catalogue, auth, cart, confirmation, orders });
+  const llm = new GatewayLlmClient();
+  app = createApp({ db, catalogue, auth, cart, confirmation, orders, llm });
 } else {
   app = createApp();
 }
