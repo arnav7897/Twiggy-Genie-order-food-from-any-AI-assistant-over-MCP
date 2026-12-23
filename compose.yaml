@@ -1,5 +1,5 @@
 services:
-  app:
+  api:
     build:
       context: .
       dockerfile: Dockerfile
@@ -9,13 +9,36 @@ services:
     environment:
       NODE_ENV: production
       PORT: "8080"
-      NODE_OPTIONS: --max-old-space-size=512
+      SERVICE_MODE: api
+      NODE_OPTIONS: --max-old-space-size=384
       # CloudFront is on hold; Caddy terminates TLS directly on 13.233.116.130.nip.io.
-      # Remove this override when cutting back over to CloudFront (X-Origin-Secret).
       ORIGIN_SECRET: ""
     expose:
       - "8080"
-    mem_limit: 1g
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/healthz || exit 1"]
+      interval: 30s
+      timeout: 3s
+      start_period: 10s
+      retries: 3
+
+  mcp:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - /home/ssm-user/twiggy/.env.runtime
+    environment:
+      NODE_ENV: production
+      PORT: "8080"
+      SERVICE_MODE: mcp
+      NODE_OPTIONS: --max-old-space-size=384
+      ORIGIN_SECRET: ""
+    expose:
+      - "8080"
+    mem_limit: 512m
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8080/healthz || exit 1"]
       interval: 30s
@@ -27,7 +50,9 @@ services:
     image: caddy:2-alpine
     restart: unless-stopped
     depends_on:
-      app:
+      api:
+        condition: service_healthy
+      mcp:
         condition: service_healthy
     ports:
       - "80:80"

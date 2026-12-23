@@ -16,6 +16,8 @@ import { createAuthRouter } from './routes/auth.js';
 import { createChatRouter } from './routes/chat.js';
 import { createCommerceRouter } from './routes/commerce.js';
 
+export type ServiceMode = 'all' | 'api' | 'mcp';
+
 export interface AppOptions {
   db?: Db;
   catalogue?: CatalogueIndex;
@@ -27,6 +29,7 @@ export interface AppOptions {
   devToken?: string;
   originSecret?: string;
   corsOrigin?: string;
+  mode?: ServiceMode;
 }
 
 function isOriginAllowed(origin: string, patterns: readonly string[]): boolean {
@@ -101,6 +104,20 @@ export function createApp(opts: AppOptions = {}): Express {
   const originSecret = opts.originSecret ?? process.env.ORIGIN_SECRET;
   const corsOrigin =
     opts.corsOrigin ?? process.env.CORS_ORIGIN ?? 'http://localhost:5173,https://*.vercel.app';
+  const rawMode = opts.mode ?? (process.env.SERVICE_MODE as ServiceMode | undefined) ?? 'all';
+  const mode: ServiceMode = rawMode === 'api' || rawMode === 'mcp' ? rawMode : 'all';
+
+  app.use((req, res, next) => {
+    if (req.path === '/healthz') {
+      next();
+      return;
+    }
+    const t0 = Date.now();
+    res.on('finish', () => {
+      console.log(`[http:${mode}] ${req.method} ${req.path} ${res.statusCode} ${Date.now() - t0}ms`);
+    });
+    next();
+  });
 
   app.use(corsMiddleware(corsOrigin));
 
@@ -125,11 +142,11 @@ export function createApp(opts: AppOptions = {}): Express {
     app.use(requireOriginSecret(originSecret));
   }
 
-  if (opts.auth) {
+  if (mode !== 'mcp' && opts.auth) {
     app.use('/api', createAuthRouter(opts.auth));
   }
 
-  if (opts.auth && opts.catalogue && opts.cart && opts.orders) {
+  if (mode !== 'mcp' && opts.auth && opts.catalogue && opts.cart && opts.orders) {
     app.use(
       '/api',
       createCommerceRouter({
@@ -141,7 +158,7 @@ export function createApp(opts: AppOptions = {}): Express {
     );
   }
 
-  if (opts.auth && opts.catalogue && opts.cart && opts.confirmation && opts.orders && opts.llm) {
+  if (mode !== 'mcp' && opts.auth && opts.catalogue && opts.cart && opts.confirmation && opts.orders && opts.llm) {
     app.use(
       '/api',
       createChatRouter({
@@ -155,7 +172,8 @@ export function createApp(opts: AppOptions = {}): Express {
     );
   }
 
-  app.post(
+  if (mode !== 'api') {
+    app.post(
     '/mcp',
     requireMcpBearer(opts.auth, devToken),
     requireJsonContentType,
@@ -248,6 +266,7 @@ export function createApp(opts: AppOptions = {}): Express {
       }),
     );
   });
+  }
 
   app.use((_req, _res, next) => {
     next(new AppError('NOT_FOUND', 'Route not found', { hint: 'Check the request path.' }));

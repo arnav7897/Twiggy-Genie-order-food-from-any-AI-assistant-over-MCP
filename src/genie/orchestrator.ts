@@ -324,7 +324,9 @@ export async function runGenieTurn(userText: string, deps: GenieTurnDeps): Promi
       JSON.stringify({ message: tagged.text, hints: tagged.hints, context: JSON.parse(compactCtx) }),
       { maxTokens: 150, temperature: 0 },
     );
-  } catch {
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    console.warn(`[genie] hint-only fallback reason="${reason}"`);
     // Fallback without LLM: filter from hints and show top 3 cards
     const searchArgs: Record<string, unknown> = { city: user.city, limit: 3 };
     if (hintExcludes.length > 0) searchArgs.exclude = hintExcludes;

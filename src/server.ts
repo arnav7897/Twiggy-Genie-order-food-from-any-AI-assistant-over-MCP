@@ -42,8 +42,9 @@ if (databaseUrl) {
   app = createApp();
 }
 
+const mode = process.env.SERVICE_MODE ?? 'all';
 const server = app.listen(port, () => {
-  console.log(`twiggy-genie listening on :${port}`);
+  console.log(`twiggy-genie (${mode}) listening on :${port}`);
 });
 
 function shutdown(signal: string): void {
