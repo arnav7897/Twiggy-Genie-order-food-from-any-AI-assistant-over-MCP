@@ -1,0 +1,8 @@
+13.233.116.130.nip.io {
+	encode gzip
+
+	reverse_proxy app:8080 {
+		# Disable response buffering so SSE streams (/api/chat, /api/orders/:id/stream) flush immediately.
+		flush_interval -1
+	}
+}
