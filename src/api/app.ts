@@ -207,7 +207,7 @@ export function createApp(opts: AppOptions = {}): Express {
   });
 
   const webDistDir = opts.webDistDir ?? resolve(process.cwd(), 'web/dist');
-  if (existsSync(webDistDir)) {
+  if (webDistDir && existsSync(webDistDir)) {
     app.use(express.static(webDistDir));
     app.get(/^(?!\/(?:api|mcp|healthz|readyz)(?:\/|$)).*/, (_req, res) => {
       res.sendFile(resolve(webDistDir, 'index.html'));

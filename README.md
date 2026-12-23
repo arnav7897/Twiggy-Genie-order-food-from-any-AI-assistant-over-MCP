@@ -151,5 +151,5 @@ Protocol failures use JSON-RPC codes (`-32700` parse, `-32600` invalid request /
 | **0** | Foundations, dataset profile, R1/R2/R5 stubs, stateless `/mcp`, CI, Docker | Local done · AWS manual pending |
 | **1** | Seed + injection rewrite, scrypt auth, Commerce REST API, lazy simulator | Local + Neon done · EC2 restart pending AWS |
 | **2** | Policy Engine, 8 MCP tools, confirmation gate, conformance suite | Local + Neon done · CloudFront/Inspector pending AWS |
-| **3** | Genie orchestrator (router, planner, bounded loop) + React SPA | Pending |
+| **3** | Genie orchestrator (router, planner, bounded loop) + React SPA | Local done · Deploy ready (Caddy/EC2) |
 | **4–5** | Eval harness, 10-user load test, Hinglish/weather bonus, final deploy | Pending |

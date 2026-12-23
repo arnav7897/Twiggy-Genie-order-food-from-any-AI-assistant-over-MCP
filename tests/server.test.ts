@@ -6,7 +6,7 @@ const DEV_TOKEN = 'test-secret-token';
 const MCP_ACCEPT = 'application/json, text/event-stream';
 
 describe('HTTP server + stateless /mcp', () => {
-  const app = createApp({ devToken: DEV_TOKEN });
+  const app = createApp({ devToken: DEV_TOKEN, webDistDir: '' });
 
   it('GET /healthz returns ok, uptime, and rss', async () => {
     const res = await request(app).get('/healthz');
