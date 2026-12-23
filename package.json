@@ -18,7 +18,8 @@
     "profile:data": "tsx scripts/profile-data.ts",
     "seed": "tsx scripts/seed.ts",
     "test:conformance": "tsx scripts/conformance.ts",
-    "eval": "echo \"not implemented until Phase 4\" && exit 1"
+    "eval": "tsx scripts/eval.ts",
+    "loadtest": "tsx scripts/load-test.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.27.1",
