@@ -1,5 +1,3 @@
-import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
 import express, { type Express, type RequestHandler } from 'express';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { pingDb, type Db } from '../db/client.js';
@@ -28,7 +26,48 @@ export interface AppOptions {
   llm?: LlmClient;
   devToken?: string;
   originSecret?: string;
-  webDistDir?: string;
+  corsOrigin?: string;
+}
+
+function isOriginAllowed(origin: string, patterns: readonly string[]): boolean {
+  for (const raw of patterns) {
+    const pattern = raw.trim();
+    if (!pattern) continue;
+    if (pattern === '*' || pattern === origin) return true;
+    if (pattern.includes('*.')) {
+      const escaped = pattern
+        .replace(/[.+?^${}()|[\]\\]/g, '\\$&')
+        .replaceAll('*', '[^.]+');
+      if (new RegExp(`^${escaped}$`).test(origin)) return true;
+    }
+  }
+  return false;
+}
+
+function corsMiddleware(allowedCsv: string): RequestHandler {
+  const patterns = allowedCsv
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  return (req, res, next) => {
+    const origin = req.header('origin');
+    if (origin && isOriginAllowed(origin, patterns)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Authorization, Content-Type, Accept, Idempotency-Key',
+      );
+      res.setHeader('Access-Control-Expose-Headers', 'WWW-Authenticate, Retry-After');
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  };
 }
 
 function requireOriginSecret(secret: string): RequestHandler {
@@ -60,6 +99,10 @@ export function createApp(opts: AppOptions = {}): Express {
 
   const devToken = opts.devToken ?? process.env.MCP_DEV_TOKEN;
   const originSecret = opts.originSecret ?? process.env.ORIGIN_SECRET;
+  const corsOrigin =
+    opts.corsOrigin ?? process.env.CORS_ORIGIN ?? 'http://localhost:5173,https://*.vercel.app';
+
+  app.use(corsMiddleware(corsOrigin));
 
   app.get('/healthz', (_req, res) => {
     res.status(200).json({
@@ -205,14 +248,6 @@ export function createApp(opts: AppOptions = {}): Express {
       }),
     );
   });
-
-  const webDistDir = opts.webDistDir ?? resolve(process.cwd(), 'web/dist');
-  if (webDistDir && existsSync(webDistDir)) {
-    app.use(express.static(webDistDir));
-    app.get(/^(?!\/(?:api|mcp|healthz|readyz)(?:\/|$)).*/, (_req, res) => {
-      res.sendFile(resolve(webDistDir, 'index.html'));
-    });
-  }
 
   app.use((_req, _res, next) => {
     next(new AppError('NOT_FOUND', 'Route not found', { hint: 'Check the request path.' }));

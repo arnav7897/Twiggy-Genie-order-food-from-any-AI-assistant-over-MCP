@@ -6,7 +6,7 @@ const DEV_TOKEN = 'test-secret-token';
 const MCP_ACCEPT = 'application/json, text/event-stream';
 
 describe('HTTP server + stateless /mcp', () => {
-  const app = createApp({ devToken: DEV_TOKEN, webDistDir: '' });
+  const app = createApp({ devToken: DEV_TOKEN });
 
   it('GET /healthz returns ok, uptime, and rss', async () => {
     const res = await request(app).get('/healthz');
@@ -140,5 +140,15 @@ describe('HTTP server + stateless /mcp', () => {
     const res = await request(app).get('/does-not-exist');
     expect(res.status).toBe(404);
     expect(res.body.error.code).toBe('NOT_FOUND');
+  });
+
+  it('allows CORS preflight for Vercel and local Vite origins', async () => {
+    const res = await request(app)
+      .options('/api/chat')
+      .set('origin', 'https://twiggy-genie.vercel.app')
+      .set('access-control-request-method', 'POST');
+    expect(res.status).toBe(204);
+    expect(res.headers['access-control-allow-origin']).toBe('https://twiggy-genie.vercel.app');
+    expect(res.headers['access-control-allow-headers']).toContain('Authorization');
   });
 });
