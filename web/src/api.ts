@@ -49,6 +49,10 @@ export interface ChatEvent {
   error?: { code?: string; message?: string; hint?: string };
 }
 
+const API_BASE =
+  ((import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE ?? '')
+    .replace(/\/$/, '');
+
 function authHeaders(token: string): Record<string, string> {
   return {
     'content-type': 'application/json',
@@ -62,7 +66,7 @@ export async function mintDemoToken(profile: {
   city: string;
   budget?: number;
 }): Promise<{ token: string; user: UserProfile }> {
-  const res = await fetch('/api/eval/token', {
+  const res = await fetch(`${API_BASE}/api/eval/token`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(profile),
@@ -72,7 +76,7 @@ export async function mintDemoToken(profile: {
 }
 
 export async function fetchCart(token: string): Promise<CartView> {
-  const res = await fetch('/api/cart', { headers: authHeaders(token) });
+  const res = await fetch(`${API_BASE}/api/cart`, { headers: authHeaders(token) });
   const data = (await res.json()) as { cart: CartView };
   return data.cart;
 }
@@ -82,7 +86,7 @@ export async function addCartItem(
   dish_id: string,
   quantity = 1,
 ): Promise<{ ok: true; cart: CartView } | { ok: false; message: string }> {
-  const res = await fetch('/api/cart/items', {
+  const res = await fetch(`${API_BASE}/api/cart/items`, {
     method: 'POST',
     headers: authHeaders(token),
     body: JSON.stringify({ dish_id, quantity }),
@@ -93,7 +97,7 @@ export async function addCartItem(
 }
 
 export async function setCartQty(token: string, dish_id: string, quantity: number): Promise<CartView> {
-  const res = await fetch(`/api/cart/items/${encodeURIComponent(dish_id)}`, {
+  const res = await fetch(`${API_BASE}/api/cart/items/${encodeURIComponent(dish_id)}`, {
     method: 'PATCH',
     headers: authHeaders(token),
     body: JSON.stringify({ quantity }),
@@ -103,7 +107,7 @@ export async function setCartQty(token: string, dish_id: string, quantity: numbe
 }
 
 export async function clearCartApi(token: string): Promise<CartView> {
-  const res = await fetch('/api/cart', {
+  const res = await fetch(`${API_BASE}/api/cart`, {
     method: 'DELETE',
     headers: authHeaders(token),
   });
@@ -116,7 +120,7 @@ export async function streamChat(
   message: string,
   onEvent: (event: ChatEvent) => void,
 ): Promise<void> {
-  const res = await fetch('/api/chat', {
+  const res = await fetch(`${API_BASE}/api/chat`, {
     method: 'POST',
     headers: authHeaders(token),
     body: JSON.stringify({ message }),
