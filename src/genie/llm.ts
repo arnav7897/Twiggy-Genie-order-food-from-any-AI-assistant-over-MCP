@@ -63,14 +63,6 @@ export class GatewayLlmClient implements LlmClient {
     const openrouterModel =
       cfg.openrouterModel ?? (process.env.OPENROUTER_MODEL || 'meta-llama/llama-3.2-3b-instruct:free');
 
-    if (geminiKey) {
-      this.providers.push({
-        name: 'gemini',
-        model: geminiModel,
-        run: (sys, usr, maxTokens, temperature, json) =>
-          this.callGemini(geminiKey, geminiModel, sys, usr, maxTokens, temperature, json),
-      });
-    }
     if (groqKey) {
       this.providers.push({
         name: 'groq',
@@ -86,6 +78,14 @@ export class GatewayLlmClient implements LlmClient {
             temperature,
             json,
           ),
+      });
+    }
+    if (geminiKey) {
+      this.providers.push({
+        name: 'gemini',
+        model: geminiModel,
+        run: (sys, usr, maxTokens, temperature, json) =>
+          this.callGemini(geminiKey, geminiModel, sys, usr, maxTokens, temperature, json),
       });
     }
     if (openrouterKey) {
