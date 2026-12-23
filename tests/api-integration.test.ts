@@ -33,7 +33,7 @@ describe.skipIf(!runIntegration)('Phase 1 Commerce REST API + Neon integration',
     cart = new CartService(db, catalogue);
     confirmation = new ConfirmationService(db, catalogue, auth, cart, 1);
     orders = new OrderService(db, catalogue, 1);
-    app = createApp({ db, catalogue, auth, cart, confirmation, orders });
+    app = createApp({ db, catalogue, auth, cart, confirmation, orders, originSecret: '' });
   }, 30_000);
 
   afterAll(async () => {
@@ -283,7 +283,15 @@ describe.skipIf(!runIntegration)('Phase 1 Commerce REST API + Neon integration',
 
   it('rejects late cancel once PREPARING and streams SSE updates to DELIVERED', async () => {
     const fastOrders = new OrderService(db, catalogue, 2000);
-    const fastApp = createApp({ db, catalogue, auth, cart, confirmation, orders: fastOrders });
+    const fastApp = createApp({
+      db,
+      catalogue,
+      auth,
+      cart,
+      confirmation,
+      orders: fastOrders,
+      originSecret: '',
+    });
 
     const u = await request(fastApp).post('/api/eval/token').send({ diet: 'veg', city: 'Bengaluru' });
     createdUserIds.push(u.body.user.id);

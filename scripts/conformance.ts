@@ -34,7 +34,7 @@ if (externalUrl) {
   const cart = new CartService(db, catalogue);
   const confirmation = new ConfirmationService(db, catalogue, auth, cart, 1);
   const orders = new OrderService(db, catalogue, 1);
-  const app = createApp({ db, catalogue, auth, cart, confirmation, orders });
+  const app = createApp({ db, catalogue, auth, cart, confirmation, orders, originSecret: '' });
 
   const server = app.listen(0);
   const { port } = server.address() as AddressInfo;
