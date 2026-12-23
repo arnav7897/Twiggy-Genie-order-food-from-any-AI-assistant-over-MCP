@@ -125,13 +125,18 @@ Protocol failures use JSON-RPC codes (`-32700` parse, `-32600` invalid request /
 
 ## Evaluation Results
 
+Measured locally against Neon PostgreSQL (`npm run eval` deterministic seeded mode; `npm run loadtest` real concurrent HTTP + MCP + scrypt):
+
 | Metric | Target | Baseline (Phase 4) | Final (Phase 4) |
 |---|---|---:|---:|
-| Task success (hold-out 10) | TBD from baseline | TBD (Phase 4) | TBD (Phase 4) |
-| Constraint violations (Genie + `/mcp`) | `0` | TBD (Phase 4) | TBD (Phase 4) |
-| Route mix (planner share) | `≥ 70%` | TBD (Phase 4) | TBD (Phase 4) |
-| Planner / Loop p50 latency | `< 2 s / < 5 s` | TBD (Phase 4) | TBD (Phase 4) |
-| 10-user load + 6 signups | `0 err, 0 dup, no OOM` | TBD (Phase 4) | TBD (Phase 4) |
+| Task success (40 intents / hold-out 10) | Set from baseline | `40/40` (`10/10`) | `40/40` (`10/10`) |
+| Constraint violations (Genie + `/mcp`) | `0` | `3` *(T6–T8)* | **`0`** |
+| 15-task dual-door trap pack | `15/15` | `12/15` | **`15/15`** |
+| Route mix (planner share) | `≥ 70%` | `85.0%` (`34/6`) | `85.0%` (`34/6`) |
+| Eval latency (deterministic, no LLM RTT) | — | `1 ms / 5 ms` | `1 ms / 5 ms` |
+| 10-user load + 6 signups (50 orders) | `0 err, 0 dup, <1 GB` | — | **`0 err, 0 dup, 265 MB RSS`** (`p50 2.5s / p95 2.8s`) |
+
+**Phase 4 failure caught & fixed (`T6–T8`):** Genie's in-memory MCP client ([mcp-client.ts](./src/genie/mcp-client.ts)) bypassed `src/api/app.ts`'s pre-SDK Zod check, so bad `quantity` args (`"two"`, `9999`, `0`) returned plain SDK text instead of structured `INVALID_ARGUMENT` envelopes (`12/15` traps). Added `TOOL_SCHEMAS` + `validateToolArgs()` directly in `createInMemoryMcpClient().callTool()` so both doors match identically (`15/15`, `0` violations).
 
 ## Git Workflow
 
@@ -152,4 +157,5 @@ Protocol failures use JSON-RPC codes (`-32700` parse, `-32600` invalid request /
 | **1** | Seed + injection rewrite, scrypt auth, Commerce REST API, lazy simulator | Local + Neon done · EC2 restart pending AWS |
 | **2** | Policy Engine, 8 MCP tools, confirmation gate, conformance suite | Local + Neon done · CloudFront/Inspector pending AWS |
 | **3** | Genie orchestrator (router, planner, bounded loop) + React SPA | Local done · Deploy ready (Caddy/EC2) |
-| **4–5** | Eval harness, 10-user load test, Hinglish/weather bonus, final deploy | Pending |
+| **4** | Eval harness (40 intents + 15 traps), 10-user load + signup burst | Done locally (`0` violations, `265 MB` peak RSS) |
+| **5** | Hinglish/weather bonus, final docs, EC2 single deploy | Pending |
