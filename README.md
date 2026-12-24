@@ -143,19 +143,21 @@ Measured locally against Neon PostgreSQL (`npm run eval` deterministic seeded mo
 - **Branches:** `feature_<Number>_<Name_of_feature>` (e.g., `feature_0_foundations`).
 - **Commits:** Meaningful micro-commits prefixed with `(feature)`, `(fix)`, `(docs)`, `(test)`, `(chore)`, or `(refactor)`. Every commit passes `npm run check`.
 
-## AWS Deployment Notes
+## Deployment Notes (AWS EC2 + Vercel)
 
-- **Topology:** CloudFront (`*.cloudfront.net`, caching disabled, forwards `Authorization`, injects `X-Origin-Secret`) → EC2 `t3.small` (2 GiB, CPU credit mode `standard`, Docker Compose, 512 MB Node heap cap, 1 GB container limit, SSM Session Manager, no SSH) → RDS PostgreSQL `db.t4g.micro` (private SG 5432, SSL enforced). Secrets in SSM Parameter Store (`/twiggy/*`).
-- **Cost & Budget:** ~$35–45/mo on-demand (~$15–20 EC2 + ~$15 RDS + ~$3.60 IPv4). Configure AWS Budgets viewing **credits excluded**; Free plan credits expire at 6 months or exhaustion (record shutdown/upgrade date here once provisioned: `TBD`).
-- **Phase 0 AWS Checklist (manual):** Create Free-plan account + MFA → AWS Budget alarm → VPC/SGs + RDS + EC2 + Parameter Store → CloudFront distribution → GitHub OIDC deploy → verify `/healthz` and `/mcp` via CloudFront with MCP Inspector.
+- **Backend (AWS EC2 `t3.small`, `ap-south-1`):** `compose.yaml` runs `api` (`SERVICE_MODE=api`), `mcp` (`SERVICE_MODE=mcp`), and `caddy:2-alpine` terminating HTTPS on `13.233.116.130.nip.io` with `flush_interval -1` for SSE (CloudFront on hold; `SERVICE_MODE=all` also works as a single container). Reads `/home/ssm-user/twiggy/.env.runtime` (Neon PostgreSQL + secrets).
+- **Frontend (Vercel):** Deploy `web/` with Root Directory `web`, Framework `Vite`, and `VITE_API_BASE=https://13.233.116.130.nip.io` (CORS defaults allow `http://localhost:5173,https://*.vercel.app`).
+- **LLM Gateway:** `groq` (`qwen/qwen3.8-27b`) → `gemini` (`gemini-3.8-flash`) → `openrouter` (`meta-llama/llama-3.2-3b-instruct:free`), semaphore `6`, `8 s` timeout, structured `[llm]` logs, hint-only fallback.
+- **Local Docker:** `docker compose -f compose.local.yaml up -d --build` runs 3 separate containers (`api:8080`, `mcp:8081`, `web:5173`).
+- **Cost & Budget:** EC2 `t3.small` (~$15–20/mo) + public IPv4 (~$3.60/mo), Neon free tier. Configure AWS Budgets viewing **credits excluded**; Free plan credits expire at 6 months or exhaustion.
 
 ## Phase Status
 
 | Phase | Scope | Status |
 |---|---|---|
-| **0** | Foundations, dataset profile, R1/R2/R5 stubs, stateless `/mcp`, CI, Docker | Local done · AWS manual pending |
-| **1** | Seed + injection rewrite, scrypt auth, Commerce REST API, lazy simulator | Local + Neon done · EC2 restart pending AWS |
-| **2** | Policy Engine, 8 MCP tools, confirmation gate, conformance suite | Local + Neon done · CloudFront/Inspector pending AWS |
-| **3** | Genie orchestrator (router, planner, bounded loop) + React SPA | Local done · Deploy ready (Caddy/EC2) |
-| **4** | Eval harness (40 intents + 15 traps), 10-user load + signup burst | Done locally (`0` violations, `265 MB` peak RSS) |
-| **5** | Hinglish/weather bonus, final docs, EC2 single deploy | Pending |
+| **0** | Foundations, dataset profile, R1/R2/R5 stubs, stateless `/mcp`, CI, Docker | Done |
+| **1** | Seed + injection rewrite, scrypt auth, Commerce REST API, lazy simulator | Done (Neon verified) |
+| **2** | Policy Engine, 8 MCP tools, confirmation gate, conformance suite | Done (`35` neg, `200` fuzz, `0` 500s) |
+| **3** | Genie orchestrator (Groq → Gemini → OpenRouter) + React SPA (`web/`) | Done (Vercel-ready + EC2 Caddy) |
+| **4** | Eval harness (40 intents + 15 traps), 10-user load + signup burst | Done (`0` violations, `265 MB` RSS) |
+| **5** | Bonus 1 (8 Hinglish intents), Bonus 2 (IST + Open-Meteo), final docs | Done locally · Ready for single EC2 deploy |
