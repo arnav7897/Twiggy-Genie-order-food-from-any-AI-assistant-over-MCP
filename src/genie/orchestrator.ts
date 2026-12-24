@@ -227,24 +227,96 @@ function safeJsonParse(raw: string): unknown {
 
 export async function runGenieTurn(userText: string, deps: GenieTurnDeps): Promise<void> {
   const { user, session, mcp, llm, emit } = deps;
+  const emittedRestaurantCardKeys = new Set<string>();
   let toolCalls = 0;
-  let emittedEmptyRestaurantCard = false;
 
   emit({ type: 'status', phase: 'routing' });
   appendTurn(session, { role: 'user', text: userText });
 
-  const checkCityClosedMessage = async (city: string): Promise<string | null> => {
-    const check = await mcp.callTool('search_restaurants', {
+  const normalizeExcludeArg = (args: Record<string, unknown>) => {
+    if (args.exclude === undefined || args.exclude === null) {
+      delete args.exclude;
+      return;
+    }
+    if (typeof args.exclude === 'string') {
+      const cleaned = args.exclude.trim();
+      if (cleaned) {
+        args.exclude = cleaned.split(',').map((s) => s.trim()).filter(Boolean);
+      } else {
+        delete args.exclude;
+      }
+      return;
+    }
+    if (Array.isArray(args.exclude)) {
+      const filtered = args.exclude
+        .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+        .map((s) => s.trim());
+      if (filtered.length > 0) {
+        args.exclude = filtered;
+      } else {
+        delete args.exclude;
+      }
+    } else {
+      delete args.exclude;
+    }
+  };
+
+  const explainEmptySearch = async (city: string, query?: string): Promise<string> => {
+    // First check if ANY restaurant in the city is actually open right now
+    const openCheck = await mcp.callTool('search_restaurants', { city, limit: 1 });
+    const hasOpenInCity =
+      !openCheck.isError && ((openCheck.data.restaurants as unknown[]) ?? []).length > 0;
+
+    if (hasOpenInCity) {
+      if (query) {
+        return `I couldn't find ${query} at open places in ${city} right now. Want to see other open spots nearby or try a higher budget?`;
+      }
+      return `Nothing matched all those filters in ${city} right now. Try bumping your budget or loosening the filters.`;
+    }
+
+    const closedCheck = await mcp.callTool('search_restaurants', {
       city,
       include_closed: true,
       limit: 1,
     });
-    if (check.isError) return null;
-    const closedList = (check.data.restaurants as Array<{ open_hours?: string }>) ?? [];
-    if (closedList.length === 0) return null;
+    if (closedCheck.isError) {
+      return `I couldn't find open restaurants in ${city} right now.`;
+    }
+    const closedList = (closedCheck.data.restaurants as Array<{ open_hours?: string }>) ?? [];
+    if (closedList.length === 0) {
+      return `We don't have open restaurants listed in ${city} right now.`;
+    }
     const rawHours = closedList[0]?.open_hours ?? '10:00-23:00';
     const [openAt = '10:00', closeAt = '23:00'] = rawHours.split('-');
-    return `All ${city} restaurants are closed right now (open ${openAt} to ${closeAt} IST).`;
+    return `All kitchens in ${city} are closed right now (usually open ${openAt} to ${closeAt} IST).`;
+  };
+
+  const buildNaturalSearchReply = async (
+    rests: Array<{ name?: string; cuisine?: string }>,
+    city: string,
+  ): Promise<string> => {
+    const names = rests
+      .slice(0, 4)
+      .map((r) => r.name)
+      .filter(Boolean);
+    const listText =
+      names.length <= 1
+        ? names[0] ?? 'a spot'
+        : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+    const fallback = `Found ${rests.length} open spot${rests.length === 1 ? '' : 's'} in ${city}: ${listText}. Want me to pull up any menu?`;
+    try {
+      return await llm.narrate(
+        NARRATOR_SYSTEM_PROMPT,
+        JSON.stringify({
+          userText,
+          tool: 'search_restaurants',
+          summary: `${rests.length} open restaurants in ${city}: ${names.join(', ')}`,
+        }),
+        { maxTokens: 60, temperature: 0.4 },
+      );
+    } catch {
+      return fallback;
+    }
   };
 
   const callTool = async (tool: string, args: Record<string, unknown> = {}): Promise<McpToolOutcome> => {
@@ -285,10 +357,9 @@ export async function runGenieTurn(userText: string, deps: GenieTurnDeps): Promi
       session.lastRestaurantIds = rests.map((r) => r.id);
       session.lastRestaurants = rests.map((r) => ({ id: r.id, name: String(r.name ?? r.id) }));
       if (rests[0]) session.lastRestaurantId = rests[0].id;
-      if (rests.length === 0) {
-        if (emittedEmptyRestaurantCard) return;
-        emittedEmptyRestaurantCard = true;
-      }
+      const cardKey = rests.length === 0 ? 'empty' : rests.map((r) => r.id).join(',');
+      if (emittedRestaurantCardKeys.has(cardKey)) return;
+      emittedRestaurantCardKeys.add(cardKey);
       emit({ type: 'card', cardType: 'restaurants', data: outcome.data });
       if (session.state === 'IDLE') setState('SEARCHING');
     } else if (tool === 'get_menu') {
@@ -515,6 +586,7 @@ export async function runGenieTurn(userText: string, deps: GenieTurnDeps): Promi
       } else {
         delete args.query;
       }
+      normalizeExcludeArg(args);
       if (hintExcludes.length > 0) {
         const existing = Array.isArray(args.exclude) ? (args.exclude as string[]) : [];
         args.exclude = [...new Set([...existing, ...hintExcludes])];
@@ -578,11 +650,9 @@ export async function runGenieTurn(userText: string, deps: GenieTurnDeps): Promi
         executedTool === 'search_restaurants' &&
         ((outcome.data.restaurants as unknown[]) ?? []).length === 0
       ) {
-        const closedMsg = await checkCityClosedMessage(user.city);
-        if (closedMsg) {
-          finishText(closedMsg, 'planner');
-          return;
-        }
+        const q = typeof action.query === 'string' ? sanitizeSearchQuery(action.query) : undefined;
+        finishText(await explainEmptySearch(String(action.city ?? user.city), q), 'planner');
+        return;
       } else {
         try {
           narration = await llm.narrate(
@@ -601,6 +671,9 @@ export async function runGenieTurn(userText: string, deps: GenieTurnDeps): Promi
 
   // 5. Bounded tool loop (max 4 steps, place_order strictly excluded)
   const stepLog: Array<{ tool: string; summary: string }> = [];
+  let lastSuccessfulRests: Array<{ name?: string; cuisine?: string }> = [];
+  let lastSearchCity = user.city;
+  let lastSearchQuery: string | undefined;
   let finalReply = '';
 
   for (let step = 0; step < MAX_LOOP_STEPS; step++) {
@@ -645,34 +718,47 @@ export async function runGenieTurn(userText: string, deps: GenieTurnDeps): Promi
     const args = { ...(s.args ?? {}) };
     if (s.tool === 'search_restaurants') {
       if (args.city === undefined) args.city = user.city;
+      lastSearchCity = String(args.city);
       const cleanedQuery = sanitizeSearchQuery(args.query);
       if (cleanedQuery) {
         args.query = cleanedQuery;
+        lastSearchQuery = cleanedQuery;
       } else {
         delete args.query;
+        lastSearchQuery = undefined;
       }
+      normalizeExcludeArg(args);
+      if (hintExcludes.length > 0) {
+        const existing = Array.isArray(args.exclude) ? (args.exclude as string[]) : [];
+        args.exclude = [...new Set([...existing, ...hintExcludes])];
+      }
+    } else if (s.tool === 'get_menu' || s.tool === 'add_to_cart') {
+      normalizeExcludeArg(args);
     }
     const outcome = await callTool(s.tool, args);
     renderToolCard(s.tool, outcome);
     stepLog.push({ tool: s.tool, summary: summarizeOutcome(s.tool, outcome) });
-    if (
-      s.tool === 'search_restaurants' &&
-      !outcome.isError &&
-      ((outcome.data.restaurants as unknown[]) ?? []).length === 0
-    ) {
-      const closedMsg = await checkCityClosedMessage(String(args.city ?? user.city));
-      if (closedMsg) {
-        finalReply = closedMsg;
+    if (s.tool === 'search_restaurants' && !outcome.isError) {
+      const rests = (outcome.data.restaurants as Array<{ name?: string; cuisine?: string }>) ?? [];
+      if (rests.length > 0) {
+        lastSuccessfulRests = rests;
+        finalReply = await buildNaturalSearchReply(rests, lastSearchCity);
         break;
       }
+      const emptyMsg = await explainEmptySearch(lastSearchCity, lastSearchQuery);
+      finalReply = emptyMsg;
+      if (emptyMsg.includes('closed right now')) break;
     }
   }
 
   if (!finalReply) {
-    finalReply =
-      stepLog.length > 0
-        ? `Done: ${stepLog.map((s) => s.summary).join('; ')}.`
-        : 'Could you clarify what you would like to order?';
+    if (lastSuccessfulRests.length > 0) {
+      finalReply = await buildNaturalSearchReply(lastSuccessfulRests, lastSearchCity);
+    } else if (stepLog.length > 0) {
+      finalReply = await explainEmptySearch(lastSearchCity, lastSearchQuery);
+    } else {
+      finalReply = 'Could you tell me what dish or cuisine you are in the mood for?';
+    }
   }
   finishText(finalReply, 'loop');
 }

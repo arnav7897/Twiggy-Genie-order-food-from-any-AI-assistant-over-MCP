@@ -186,7 +186,7 @@ describe.skipIf(!runIntegration)('Genie orchestrator + in-memory MCP client', ()
 
     const loopLlm = makeStubLlm([
       JSON.stringify({ intent: 'search', confidence: 0.5, actions: [{}, {}] }),
-      JSON.stringify({ tool: 'search_restaurants', args: { city: 'Bengaluru' } }),
+      JSON.stringify({ tool: 'search_restaurants', args: { city: 'Bengaluru', exclude: 'peanut' } }),
       JSON.stringify({ tool: 'search_restaurants', args: { city: 'Bengaluru' } }),
       JSON.stringify({ tool: 'search_restaurants', args: { city: 'Bengaluru' } }),
     ]);
@@ -203,8 +203,46 @@ describe.skipIf(!runIntegration)('Genie orchestrator + in-memory MCP client', ()
     expect(emptyCards).toHaveLength(1);
     const delta = events.find((e) => e.type === 'delta');
     expect(delta && 'text' in delta ? delta.text : '').toContain(
-      'All Bengaluru restaurants are closed right now (open 10:00 to 23:00 IST).',
+      'All kitchens in Bengaluru are closed right now (usually open 10:00 to 23:00 IST).',
     );
+  });
+
+  it('deduplicates repeated identical restaurant cards and distinguishes dish-not-found from closed city', async () => {
+    const user = await newUser('veg');
+    const session = createEmptySession(user.id);
+    const events: GenieEvent[] = [];
+
+    const stubMcp = {
+      async callTool(_name: string, args: Record<string, unknown> = {}) {
+        if (args.query === 'gajar ka halwa') {
+          return { isError: false, data: { restaurants: [] } };
+        }
+        return {
+          isError: false,
+          data: { restaurants: [{ id: 'R040', name: 'Sweet Express 40', open_hours: '18:00-02:00' }] },
+        };
+      },
+      async close() {},
+    };
+
+    const loopLlm = makeStubLlm([
+      JSON.stringify({ intent: 'search', confidence: 0.5, actions: [{}, {}] }),
+      JSON.stringify({ tool: 'search_restaurants', args: { city: 'Hyderabad', query: 'gajar ka halwa' } }),
+      JSON.stringify({ done: true }),
+    ]);
+
+    await runGenieTurn('mereko gajar ka halwa chahiye', {
+      user,
+      session,
+      mcp: stubMcp,
+      llm: loopLlm,
+      emit: (e) => events.push(e),
+    });
+
+    const delta = events.find((e) => e.type === 'delta');
+    const reply = delta && 'text' in delta ? delta.text : '';
+    expect(reply).toContain('gajar ka halwa');
+    expect(reply).not.toContain('closed right now');
   });
 
   it('fast-paths direct menu requests like "show menu for R001" without LLM ambiguity', async () => {

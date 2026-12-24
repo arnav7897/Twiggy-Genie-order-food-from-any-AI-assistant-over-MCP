@@ -132,6 +132,9 @@ function defaultSuggestionsForCards(
   if (!last) return [];
   if (last.cardType === 'restaurants') {
     const rests = (last.data.restaurants as Array<{ name?: string }>) ?? [];
+    if (rests.length === 0) {
+      return ['Show top restaurants', 'Spicy under ₹500'];
+    }
     const chips: string[] = [];
     if (rests[0]?.name) chips.push(`Show menu for ${rests[0].name}`);
     chips.push('Spicy under ₹300');
@@ -425,6 +428,13 @@ export function App() {
       const updated = await updateProfileApi(token, { diet: nextDiet });
       setUser(updated);
     }
+  }
+
+  async function handleInlineBudget(raw: string) {
+    if (!token || !user) return;
+    const nextBudget = raw === '' ? null : Number(raw);
+    const updated = await updateProfileApi(token, { budget: nextBudget });
+    setUser(updated);
   }
 
   async function handleSaveProfile(patch: {
@@ -1027,12 +1037,28 @@ export function App() {
                     </span>
                   </>
                 )}
-                {user!.budget && (
-                  <>
-                    <span className="sep">·</span>
-                    <span className="num">Budget ₹{user!.budget}</span>
-                  </>
-                )}
+                <span className="sep">·</span>
+                <label className="inline-budget-wrap">
+                  <span>Budget</span>
+                  <select
+                    className="tb-select num"
+                    aria-label="Order budget"
+                    value={user!.budget ? String(user!.budget) : ''}
+                    onChange={(e) => void handleInlineBudget(e.target.value)}
+                  >
+                    <option value="">Any</option>
+                    <option value="300">₹300</option>
+                    <option value="500">₹500</option>
+                    <option value="1000">₹1,000</option>
+                    <option value="2000">₹2,000</option>
+                    <option value="5000">₹5,000</option>
+                    <option value="10000">₹10,000</option>
+                    {user!.budget &&
+                      ![300, 500, 1000, 2000, 5000, 10000].includes(user!.budget) && (
+                        <option value={String(user!.budget)}>₹{user!.budget}</option>
+                      )}
+                  </select>
+                </label>
               </div>
               <button
                 type="button"

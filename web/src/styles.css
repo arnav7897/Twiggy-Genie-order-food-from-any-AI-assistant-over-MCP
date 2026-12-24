@@ -1108,6 +1108,19 @@ pre {
   font-weight: 500;
 }
 
+.inline-budget-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--ink-secondary);
+}
+
+.inline-budget-wrap .tb-select {
+  height: 28px;
+  font-size: 12px;
+}
+
 .danger-txt {
   color: var(--danger-text);
   font-weight: 500;
