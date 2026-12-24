@@ -14,6 +14,7 @@ import { getAuthUser, requireUserAuth } from '../middleware/auth.js';
 
 const ChatBodySchema = z.object({
   message: z.string().trim().min(1).max(500),
+  active_restaurant_id: z.string().trim().regex(/^R\d{3}$/).optional(),
 });
 
 export interface ChatRouterDeps {
@@ -63,6 +64,15 @@ export function createChatRouter(deps: ChatRouterDeps): Router {
 
     const user = getAuthUser(res);
     const session = sessions.get(user.id);
+    if (
+      parsed.data.active_restaurant_id &&
+      parsed.data.active_restaurant_id !== session.lastRestaurantId
+    ) {
+      session.lastRestaurantId = parsed.data.active_restaurant_id;
+      session.lastDishes = [];
+      session.lastDishIds = [];
+      session.lastDishId = null;
+    }
 
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');

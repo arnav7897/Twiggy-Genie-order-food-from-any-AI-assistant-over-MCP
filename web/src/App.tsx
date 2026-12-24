@@ -746,6 +746,7 @@ export function App() {
           }
         },
         controller.signal,
+        activeMenuRestId,
       );
     } catch (err) {
       if ((err as { name?: string })?.name !== 'AbortError') {

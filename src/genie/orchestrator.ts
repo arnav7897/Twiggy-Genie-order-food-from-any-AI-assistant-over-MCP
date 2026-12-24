@@ -771,7 +771,7 @@ export async function runGenieTurn(userText: string, deps: GenieTurnDeps): Promi
             .map((d) => d.name)
             .filter(Boolean)
             .join(', ');
-          finalReply = `I didn't find ${String(args.query)} at ${restName}, but they do have ${sampleNames}. Want me to add any of these?`;
+          finalReply = `I didn't find ${String(args.query)} at ${restName}, but they have ${sampleNames}. Want one of these, or should I suggest another restaurant that serves ${String(args.query)}?`;
           break;
         }
       }

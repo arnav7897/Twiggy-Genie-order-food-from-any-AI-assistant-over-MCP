@@ -275,11 +275,15 @@ export async function streamChat(
   message: string,
   onEvent: (event: ChatEvent) => void,
   signal?: AbortSignal,
+  activeRestaurantId?: string | null,
 ): Promise<void> {
   const res = await fetch(`${API_BASE}/api/chat`, {
     method: 'POST',
     headers: authHeaders(token),
-    body: JSON.stringify({ message }),
+    body: JSON.stringify({
+      message,
+      ...(activeRestaurantId ? { active_restaurant_id: activeRestaurantId } : {}),
+    }),
     signal,
   });
 
