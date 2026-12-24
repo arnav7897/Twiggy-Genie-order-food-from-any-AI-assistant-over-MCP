@@ -164,6 +164,7 @@ function buildCompactContext(user: UserProfile, session: GenieSession, hints: Hi
     profile: { diet: user.diet, allergens: user.allergens, city: user.city, budget: user.budget },
     state: session.state,
     lastRestaurants: session.lastRestaurants.slice(0, 5),
+    lastDishes: session.lastDishes.slice(0, 8),
     lastRestaurantIds: session.lastRestaurantIds.slice(0, 5),
     lastDishIds: session.lastDishIds.slice(0, 8),
     lastRestaurantId: session.lastRestaurantId,
@@ -177,9 +178,11 @@ function buildCompactContext(user: UserProfile, session: GenieSession, hints: Hi
 
 const PARSE_SYSTEM_PROMPT = `You parse food-ordering messages for Twiggy Genie.
 Respond with JSON ONLY:
-{"intent":"search|add_item|set_quantity|remove_item|track|preview|swap|clarify","confidence":0.0-1.0,"actions":[{...}],"question":"optional single question if confidence<0.8","options":["opt1","opt2"]}
+{"intent":"search|add_item|set_quantity|remove_item|track|preview|swap|clarify","confidence":0.0-1.0,"actions":[{...}],"question":"optional single warm natural question if confidence<0.8","options":["opt1","opt2"]}
 Rules:
 - Never rewrite user text. Use "hints" alongside the raw message.
+- ONLY reference dishes from context.lastDishes when suggesting options. NEVER invent dish names from a restaurant's name (e.g. a restaurant called "Biryani Hub" might serve salads/bowls).
+- If context.lastDishes is empty and the user asks for dish suggestions from a restaurant, route to loop (intent="clarify", confidence=0.85, actions=[{},{}]) so the loop calls get_menu first.
 - Resolve Hinglish numerals ("do"=2, "char"=4, "teen"=3, "ek"=1) strictly from context. If ambiguous, set confidence < 0.8 and ask one short question with 2-3 options.
 - Action keys:
   - search: {city?, cuisine?, query?, max_price?, max_eta_minutes?, exclude?: string[]} (set query ONLY to a specific dish/cuisine noun like "biryani" or "dosa"; omit query for generic requests like "show top restaurants" or "spicy veg")
@@ -190,7 +193,7 @@ Rules:
   - preview: {budget?}
 - Never output place_order.`;
 
-const LOOP_SYSTEM_PROMPT = `You are Twiggy Genie's bounded tool loop (max 4 steps).
+const LOOP_SYSTEM_PROMPT = `You are Twiggy Genie, a warm, helpful food-ordering assistant (bounded tool loop, max 4 steps).
 Allowed tools:
 - search_restaurants: {city?, cuisine?, query?, max_price?, max_eta_minutes?, exclude?}
 - get_menu: {restaurant_id, query?, max_price?, max_spice?, veg?}
@@ -199,11 +202,11 @@ Allowed tools:
 - preview_order: {}
 - track_order: {order_id}
 - cancel_order: {order_id}
-NEVER call place_order.
+NEVER call place_order. NEVER invent dish names—ONLY suggest dishes that appear in lastDishes or get_menu output. If the user asks which dish is best/protein-rich/spicy and lastDishes is empty, call get_menu (WITHOUT query filter) first so you can see the real menu!
 Respond with JSON ONLY:
 - To call a tool: {"tool":"<name>","args":{...}}
-- To ask one clarifying question: {"done":true,"question":"...","options":["...","..."]}
-- To finish: {"done":true,"reply":"brief friendly summary <= 40 words using restaurant/dish NAMES only (never raw IDs like R031 or D0001)"}`;
+- To ask one clarifying question: {"done":true,"question":"warm natural question","options":["real dish 1","real dish 2"]}
+- To finish: {"done":true,"reply":"warm, friendly reply like a real person <= 45 words using restaurant/dish NAMES only (never raw IDs like R031 or D0001)"}`;
 
 const NARRATOR_SYSTEM_PROMPT =
   'Summarize the result in 1 short friendly sentence (<= 45 words). Mirror the user language/script (English or Hinglish roman). Use restaurant and dish NAMES only—NEVER mention internal IDs like R001, R031, or D0001. Do not list every item—cards are shown separately.';
@@ -228,6 +231,7 @@ function safeJsonParse(raw: string): unknown {
 export async function runGenieTurn(userText: string, deps: GenieTurnDeps): Promise<void> {
   const { user, session, mcp, llm, emit } = deps;
   const emittedRestaurantCardKeys = new Set<string>();
+  const emittedMenuCardKeys = new Set<string>();
   let toolCalls = 0;
 
   emit({ type: 'status', phase: 'routing' });
@@ -363,11 +367,24 @@ export async function runGenieTurn(userText: string, deps: GenieTurnDeps): Promi
       emit({ type: 'card', cardType: 'restaurants', data: outcome.data });
       if (session.state === 'IDLE') setState('SEARCHING');
     } else if (tool === 'get_menu') {
-      const dishes = (outcome.data.dishes as Array<{ id: string }>) ?? [];
+      const dishes = (outcome.data.dishes as Array<{ id: string; name?: string; price?: number; veg_type?: string }>) ?? [];
       const rest = outcome.data.restaurant as { id?: string } | undefined;
       if (rest?.id) session.lastRestaurantId = rest.id;
-      session.lastDishIds = dishes.map((d) => d.id);
-      if (dishes[0]) session.lastDishId = dishes[0].id;
+      if (dishes.length > 0) {
+        session.lastDishIds = dishes.map((d) => d.id);
+        session.lastDishes = dishes.slice(0, 8).map((d) => ({
+          id: d.id,
+          name: String(d.name ?? d.id),
+          price: d.price,
+          veg_type: d.veg_type,
+        }));
+        if (dishes[0]) session.lastDishId = dishes[0].id;
+      }
+      // Never emit empty or duplicate menu cards inside a single turn
+      if (dishes.length === 0) return;
+      const menuKey = `${rest?.id ?? 'unknown'}:${dishes.map((d) => d.id).join(',')}`;
+      if (emittedMenuCardKeys.has(menuKey)) return;
+      emittedMenuCardKeys.add(menuKey);
       emit({ type: 'card', cardType: 'menu', data: outcome.data });
       if (session.state === 'IDLE') setState('SEARCHING');
     } else if (tool === 'add_to_cart' || tool === 'view_cart') {
@@ -738,6 +755,35 @@ export async function runGenieTurn(userText: string, deps: GenieTurnDeps): Promi
     const outcome = await callTool(s.tool, args);
     renderToolCard(s.tool, outcome);
     stepLog.push({ tool: s.tool, summary: summarizeOutcome(s.tool, outcome) });
+    if (s.tool === 'get_menu' && !outcome.isError) {
+      const dishes = (outcome.data.dishes as Array<{ id: string; name?: string; price?: number }>) ?? [];
+      const rest = outcome.data.restaurant as { id?: string; name?: string } | undefined;
+      const restId = String(args.restaurant_id ?? rest?.id ?? session.lastRestaurantId ?? '');
+      const restName = rest?.name ?? 'that restaurant';
+      if (dishes.length === 0 && restId && args.query) {
+        const fullMenu = await callTool('get_menu', { restaurant_id: restId, limit: 8 });
+        const fullDishes =
+          (fullMenu.data.dishes as Array<{ id: string; name?: string; price?: number }>) ?? [];
+        if (!fullMenu.isError && fullDishes.length > 0) {
+          renderToolCard('get_menu', fullMenu);
+          const sampleNames = fullDishes
+            .slice(0, 3)
+            .map((d) => d.name)
+            .filter(Boolean)
+            .join(', ');
+          finalReply = `I didn't find ${String(args.query)} at ${restName}, but they do have ${sampleNames}. Want me to add any of these?`;
+          break;
+        }
+      }
+      if (dishes.length > 0 && !s.reply) {
+        const sampleNames = dishes
+          .slice(0, 3)
+          .map((d) => d.name)
+          .filter(Boolean)
+          .join(', ');
+        stepLog.push({ tool: 'get_menu', summary: `${restName} dishes: ${sampleNames}` });
+      }
+    }
     if (s.tool === 'search_restaurants' && !outcome.isError) {
       const rests = (outcome.data.restaurants as Array<{ name?: string; cuisine?: string }>) ?? [];
       if (rests.length > 0) {
