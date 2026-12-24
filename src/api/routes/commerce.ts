@@ -101,15 +101,34 @@ export function createCommerceRouter(deps: {
       }
       const restId = String(req.params.id);
       const user = res.locals.user as UserProfile | undefined;
-      const menu = catalogue.getMenu(restId, parsed.data);
       if (!user) {
+        const menu = catalogue.getMenu(restId, parsed.data);
         res.status(200).json(menu);
         return;
       }
+      // Filter the full restaurant menu by policy BEFORE applying limit, so safe dishes past index 10 aren't dropped.
       const allDishes = catalogue.getDishesForRestaurant(restId);
-      const { hidden_by_profile } = filterMenuByPolicy(allDishes, user);
-      const { safe } = filterMenuByPolicy(menu.dishes, user);
-      res.status(200).json({ ...menu, dishes: safe, hidden_by_profile, total_matching: safe.length });
+      const { safe: policySafeAll, hidden_by_profile } = filterMenuByPolicy(allDishes, user);
+      const baseMeta = catalogue.getMenu(restId, { limit: 1 });
+      const maxPrice = parsed.data.max_price;
+      const maxSpice = parsed.data.max_spice;
+      const queryLower = parsed.data.query?.trim().toLowerCase();
+      const vegOnly = parsed.data.veg;
+      const limit = Math.min(Math.max(parsed.data.limit ?? 8, 1), 25);
+
+      const filtered = policySafeAll.filter((d) => {
+        if (vegOnly && d.veg_type !== 'veg') return false;
+        if (maxPrice !== undefined && d.price > maxPrice) return false;
+        if (maxSpice !== undefined && d.spice_level > maxSpice) return false;
+        if (queryLower && !d.name.toLowerCase().includes(queryLower)) return false;
+        return true;
+      });
+      res.status(200).json({
+        ...baseMeta,
+        dishes: filtered.slice(0, limit),
+        hidden_by_profile,
+        total_matching: filtered.length,
+      });
     } catch (err) {
       next(err);
     }

@@ -176,16 +176,20 @@ function buildCompactContext(user: UserProfile, session: GenieSession, hints: Hi
   });
 }
 
+const RESET_SEARCH_REGEX =
+  /^(?:show\s+)?(?:me\s+)?(?:the\s+)?(?:top|all|open|best|other|more)?\s*(?:open\s+)?(?:restaurants?|restraunts?|places?|spots?|options?)(?:\s+in\s+[a-z]+)?$|^what(?:'s|s|\s+is)\s+open(?:\s+now)?$|^show\s+everything$|^clear\s+filters?$/i;
+
 const PARSE_SYSTEM_PROMPT = `You parse food-ordering messages for Twiggy Genie.
 Respond with JSON ONLY:
 {"intent":"search|add_item|set_quantity|remove_item|track|preview|swap|clarify","confidence":0.0-1.0,"actions":[{...}],"question":"optional single warm natural question if confidence<0.8","options":["opt1","opt2"]}
 Rules:
 - Never rewrite user text. Use "hints" alongside the raw message.
-- ONLY reference dishes from context.lastDishes when suggesting options. NEVER invent dish names from a restaurant's name (e.g. a restaurant called "Biryani Hub" might serve salads/bowls).
+- Do NOT carry over an old "query" or "cuisine" from recent history when the user asks a general question like "show top restaurants", "what's open", or changes topic.
+- ONLY reference dishes from context.lastDishes when suggesting options. NEVER invent dish names from a restaurant's name (e.g. a restaurant called "Biryani Hub" might serve salads/bowls, "Sweet Point" might serve seafood).
 - If context.lastDishes is empty and the user asks for dish suggestions from a restaurant, route to loop (intent="clarify", confidence=0.85, actions=[{},{}]) so the loop calls get_menu first.
 - Resolve Hinglish numerals ("do"=2, "char"=4, "teen"=3, "ek"=1) strictly from context. If ambiguous, set confidence < 0.8 and ask one short question with 2-3 options.
 - Action keys:
-  - search: {city?, cuisine?, query?, max_price?, max_eta_minutes?, exclude?: string[]} (set query ONLY to a specific dish/cuisine noun like "biryani" or "dosa"; omit query for generic requests like "show top restaurants" or "spicy veg")
+  - search: {city?, cuisine?, query?, max_price?, max_eta_minutes?, exclude?: string[]} (set query ONLY to a specific dish/cuisine noun mentioned in the CURRENT message like "biryani" or "dosa"; omit query for generic requests)
   - add_item: {dish_id?, quantity?, replace_cart?, exclude?: string[]}
   - set_quantity: {dish_id?, quantity}
   - remove_item: {dish_id?}
@@ -489,6 +493,25 @@ export async function runGenieTurn(userText: string, deps: GenieTurnDeps): Promi
         return;
       }
     }
+  }
+
+  // 1a. Generic browse / reset-search fast path (never carries over old dish/cuisine filters from history)
+  if (RESET_SEARCH_REGEX.test(userText.trim())) {
+    const outcome = await callTool('search_restaurants', { city: user.city, limit: 5 });
+    renderToolCard('search_restaurants', outcome);
+    const rests =
+      (outcome.data.restaurants as Array<{ name?: string; cuisine?: string }>) ?? [];
+    if (outcome.isError) {
+      const err = outcome.data.error as { message?: string } | undefined;
+      finishText(err?.message ?? 'Could not load restaurants right now.', 'planner');
+      return;
+    }
+    if (rests.length === 0) {
+      finishText(await explainEmptySearch(user.city), 'planner');
+      return;
+    }
+    finishText(await buildNaturalSearchReply(rests, user.city), 'planner');
+    return;
   }
 
   // 1a. Direct menu request fast path (handles R031 IDs as well as recently shown restaurant names)

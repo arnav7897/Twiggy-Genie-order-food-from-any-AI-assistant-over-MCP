@@ -297,6 +297,48 @@ describe.skipIf(!runIntegration)('Genie orchestrator + in-memory MCP client', ()
     expect(byNameEvents.find((e) => e.type === 'card' && e.cardType === 'menu')).toBeDefined();
   });
 
+  it('fast-paths generic "Show top restaurants" with zero LLM filter carryover', async () => {
+    const user = await newUser('veg');
+    const session = createEmptySession(user.id);
+    session.history.push({ role: 'user', text: 'search for deserts' });
+    const events: GenieEvent[] = [];
+    const stubMcp = {
+      async callTool(_name: string, args: Record<string, unknown> = {}) {
+        expect(args.query).toBeUndefined();
+        expect(args.cuisine).toBeUndefined();
+        return {
+          isError: false,
+          data: {
+            restaurants: [
+              { id: 'R001', name: 'Chaat Hub 1', cuisine: 'South Indian' },
+              { id: 'R002', name: 'Spice Point 50', cuisine: 'Street Food' },
+            ],
+          },
+        };
+      },
+      async close() {},
+    };
+    const throwingLlm: LlmClient = {
+      async generateJson() {
+        throw new Error('should not call LLM on reset-search fast path');
+      },
+      async narrate() {
+        return 'Here are 2 open spots right now: Chaat Hub 1 and Spice Point 50.';
+      },
+    };
+
+    await runGenieTurn('Show top restaurants', {
+      user,
+      session,
+      mcp: stubMcp,
+      llm: throwingLlm,
+      emit: (e) => events.push(e),
+    });
+
+    expect(events.find((e) => e.type === 'card' && e.cardType === 'restaurants')).toBeDefined();
+    expect(events.find((e) => e.type === 'done')?.route).toBe('planner');
+  });
+
   it('executes planner search -> add -> preview -> Hinglish haan confirm -> cancel', async () => {
     const user = await newUser('veg');
     const session = createEmptySession(user.id);
