@@ -73,11 +73,16 @@ function summarizeOutcome(tool: string, outcome: McpToolOutcome): string {
     return `${err?.code ?? 'ERROR'}: ${err?.message ?? 'failed'}`;
   }
   if (tool === 'search_restaurants') {
-    const list = (outcome.data.restaurants as unknown[]) ?? [];
-    return `${list.length} restaurant(s) found`;
+    const list = (outcome.data.restaurants as Array<{ name?: string }>) ?? [];
+    const names = list
+      .slice(0, 3)
+      .map((r) => r.name)
+      .filter(Boolean)
+      .join(', ');
+    return names ? `${list.length} restaurant(s) found (${names})` : `${list.length} restaurant(s) found`;
   }
   if (tool === 'get_menu') {
-    const list = (outcome.data.dishes as unknown[]) ?? [];
+    const list = (outcome.data.dishes as Array<{ name?: string }>) ?? [];
     const hidden = Number(outcome.data.hidden_by_profile ?? 0);
     return `${list.length} safe dish(es) (${hidden} hidden)`;
   }
@@ -100,6 +105,7 @@ function buildCompactContext(user: UserProfile, session: GenieSession, hints: Hi
   return JSON.stringify({
     profile: { diet: user.diet, allergens: user.allergens, city: user.city, budget: user.budget },
     state: session.state,
+    lastRestaurants: session.lastRestaurants.slice(0, 5),
     lastRestaurantIds: session.lastRestaurantIds.slice(0, 5),
     lastDishIds: session.lastDishIds.slice(0, 8),
     lastRestaurantId: session.lastRestaurantId,
@@ -127,15 +133,22 @@ Rules:
 - Never output place_order.`;
 
 const LOOP_SYSTEM_PROMPT = `You are Twiggy Genie's bounded tool loop (max 4 steps).
-Allowed tools: search_restaurants, get_menu, add_to_cart, view_cart, preview_order, track_order, cancel_order.
+Allowed tools:
+- search_restaurants: {city?, cuisine?, query?, max_price?, max_eta_minutes?, exclude?}
+- get_menu: {restaurant_id, query?, max_price?, max_spice?, veg?}
+- add_to_cart: {dish_id, quantity?, replace_cart?, exclude?}
+- view_cart: {}
+- preview_order: {}
+- track_order: {order_id}
+- cancel_order: {order_id}
 NEVER call place_order.
 Respond with JSON ONLY:
 - To call a tool: {"tool":"<name>","args":{...}}
 - To ask one clarifying question: {"done":true,"question":"...","options":["...","..."]}
-- To finish: {"done":true,"reply":"brief helpful summary <= 40 words"}`;
+- To finish: {"done":true,"reply":"brief friendly summary <= 40 words using restaurant/dish NAMES only (never raw IDs like R031 or D0001)"}`;
 
 const NARRATOR_SYSTEM_PROMPT =
-  'Summarize the result in 1 short sentence (<= 60 tokens). Mirror the user language/script (English or Hinglish roman). Do not list every item—cards are shown separately.';
+  'Summarize the result in 1 short friendly sentence (<= 45 words). Mirror the user language/script (English or Hinglish roman). Use restaurant and dish NAMES only—NEVER mention internal IDs like R001, R031, or D0001. Do not list every item—cards are shown separately.';
 
 function safeJsonParse(raw: string): unknown {
   try {
@@ -195,8 +208,9 @@ export async function runGenieTurn(userText: string, deps: GenieTurnDeps): Promi
   const renderToolCard = (tool: string, outcome: McpToolOutcome) => {
     if (outcome.isError) return;
     if (tool === 'search_restaurants') {
-      const rests = (outcome.data.restaurants as Array<{ id: string }>) ?? [];
+      const rests = (outcome.data.restaurants as Array<{ id: string; name?: string }>) ?? [];
       session.lastRestaurantIds = rests.map((r) => r.id);
+      session.lastRestaurants = rests.map((r) => ({ id: r.id, name: String(r.name ?? r.id) }));
       if (rests[0]) session.lastRestaurantId = rests[0].id;
       emit({ type: 'card', cardType: 'restaurants', data: outcome.data });
       if (session.state === 'IDLE') setState('SEARCHING');
@@ -310,6 +324,33 @@ export async function runGenieTurn(userText: string, deps: GenieTurnDeps): Promi
         return;
       }
     }
+  }
+
+  // 1a. Direct menu request fast path (handles R031 IDs as well as recently shown restaurant names)
+  const menuIdMatch = /\bmenu\b.*\b(R\d{3})\b|\b(R\d{3})\b.*\bmenu\b/i.exec(userText);
+  let directRestId = (menuIdMatch?.[1] ?? menuIdMatch?.[2])?.toUpperCase();
+  if (!directRestId && /\bmenu\b/i.test(userText) && session.lastRestaurants.length > 0) {
+    const lower = userText.toLowerCase();
+    const matched = session.lastRestaurants.find((r) => lower.includes(r.name.toLowerCase()));
+    if (matched) directRestId = matched.id;
+  }
+  if (directRestId) {
+    const outcome = await callTool('get_menu', { restaurant_id: directRestId, limit: 8 });
+    renderToolCard('get_menu', outcome);
+    if (outcome.isError) {
+      const err = outcome.data.error as { message?: string } | undefined;
+      finishText(err?.message ?? 'Could not load that menu right now.', 'planner');
+      return;
+    }
+    const rest = outcome.data.restaurant as { name?: string } | undefined;
+    const dishes = (outcome.data.dishes as unknown[]) ?? [];
+    const hidden = Number(outcome.data.hidden_by_profile ?? 0);
+    const hiddenMsg = hidden > 0 ? ` (${hidden} filtered for your profile)` : '';
+    finishText(
+      `Here's the safe menu for ${rest?.name ?? 'that restaurant'} — ${dishes.length} dishes ready to add${hiddenMsg}.`,
+      'planner',
+    );
+    return;
   }
 
   // 1b. Open-prompt time-of-day + weather suggestion fast path (Bonus 2, Policy Engine enforced)

@@ -17,6 +17,7 @@ export interface GenieSession {
   userId: string;
   state: GenieState;
   lastRestaurantIds: string[];
+  lastRestaurants: Array<{ id: string; name: string }>;
   lastDishIds: string[];
   lastRestaurantId: string | null;
   lastDishId: string | null;
@@ -37,6 +38,7 @@ export function createEmptySession(userId: string): GenieSession {
     userId,
     state: 'IDLE',
     lastRestaurantIds: [],
+    lastRestaurants: [],
     lastDishIds: [],
     lastRestaurantId: null,
     lastDishId: null,

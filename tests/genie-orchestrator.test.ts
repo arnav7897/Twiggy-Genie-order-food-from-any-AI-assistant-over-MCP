@@ -157,6 +157,58 @@ describe.skipIf(!runIntegration)('Genie orchestrator + in-memory MCP client', ()
     expect(restCard).toBeDefined();
   });
 
+  it('fast-paths direct menu requests like "show menu for R001" without LLM ambiguity', async () => {
+    const user = await newUser('veg');
+    const session = createEmptySession(user.id);
+    const mcp = await createInMemoryMcpClient({ user, catalogue, cart, confirmation, orders });
+    const events: GenieEvent[] = [];
+    const rest = catalogue.searchRestaurants({ city: 'Bengaluru', limit: 1 })[0]!;
+
+    const throwingLlm: LlmClient = {
+      async generateJson() {
+        throw new Error('should not call LLM on direct menu fast-path');
+      },
+      async narrate() {
+        throw new Error('should not call LLM on direct menu fast-path');
+      },
+    };
+
+    try {
+      await runGenieTurn(`show menu for ${rest.id}`, {
+        user,
+        session,
+        mcp,
+        llm: throwingLlm,
+        emit: (e) => events.push(e),
+      });
+    } finally {
+      await mcp.close();
+    }
+
+    const menuCard = events.find((e) => e.type === 'card' && e.cardType === 'menu');
+    expect(menuCard).toBeDefined();
+    const delta = events.find((e) => e.type === 'delta');
+    expect(delta && 'text' in delta ? delta.text : '').toContain(rest.name);
+    expect(delta && 'text' in delta ? delta.text : '').not.toContain(rest.id);
+
+    // Also resolves human-readable restaurant name ("Show menu for <Name>") once in session context
+    session.lastRestaurants = [{ id: rest.id, name: rest.name }];
+    const byNameEvents: GenieEvent[] = [];
+    const mcp2 = await createInMemoryMcpClient({ user, catalogue, cart, confirmation, orders });
+    try {
+      await runGenieTurn(`Show menu for ${rest.name}`, {
+        user,
+        session,
+        mcp: mcp2,
+        llm: throwingLlm,
+        emit: (e) => byNameEvents.push(e),
+      });
+    } finally {
+      await mcp2.close();
+    }
+    expect(byNameEvents.find((e) => e.type === 'card' && e.cardType === 'menu')).toBeDefined();
+  });
+
   it('executes planner search -> add -> preview -> Hinglish haan confirm -> cancel', async () => {
     const user = await newUser('veg');
     const session = createEmptySession(user.id);
