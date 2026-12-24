@@ -117,6 +117,30 @@ export interface MenuFilter {
   limit?: number;
 }
 
+const QUERY_SYNONYMS: Record<string, string[]> = {
+  meetha: ['sweet', 'dessert', 'gulab', 'rasmalai', 'halwa', 'cake', 'ice cream', 'custard'],
+  sweet: ['sweet', 'dessert', 'gulab', 'rasmalai', 'halwa', 'cake', 'custard'],
+  dessert: ['dessert', 'sweet', 'gulab', 'rasmalai', 'halwa', 'cake', 'custard'],
+  desserts: ['dessert', 'sweet', 'gulab', 'rasmalai', 'halwa', 'cake', 'custard'],
+  protein: ['healthy', 'chicken', 'paneer', 'egg', 'dal', 'fish', 'seafood', 'tikka', 'biryani'],
+  protien: ['healthy', 'chicken', 'paneer', 'egg', 'dal', 'fish', 'seafood', 'tikka', 'biryani'],
+  filling: ['biryani', 'thali', 'bowl', 'combo', 'meal', 'north indian', 'south indian', 'healthy'],
+  healthy: ['healthy', 'salad', 'bowl', 'idli', 'grilled'],
+};
+
+function expandQueryTokens(queryLower: string): string[] {
+  const rawTokens = queryLower
+    .split(/[\s,]+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 2);
+  const expanded = new Set<string>(rawTokens);
+  for (const tok of rawTokens) {
+    const syns = QUERY_SYNONYMS[tok];
+    if (syns) for (const s of syns) expanded.add(s);
+  }
+  return [...expanded];
+}
+
 export class CatalogueIndex {
   private readonly restaurantsById = new Map<string, Restaurant>();
   private readonly dishesById = new Map<string, Dish>();
@@ -177,6 +201,7 @@ export class CatalogueIndex {
 
     const cuisineLower = filters.cuisine?.trim().toLowerCase();
     const queryLower = filters.query?.trim().toLowerCase();
+    const queryTokens = queryLower ? expandQueryTokens(queryLower) : [];
     const limit = Math.min(Math.max(filters.limit ?? 5, 1), 10);
     const results: RestaurantSummary[] = [];
 
@@ -196,12 +221,17 @@ export class CatalogueIndex {
       if (menu.length === 0) continue;
 
       if (queryLower) {
-        const restMatch =
-          r.name.toLowerCase().includes(queryLower) ||
-          r.cuisine.toLowerCase().includes(queryLower) ||
-          r.description.toLowerCase().includes(queryLower);
-        const dishMatch = menu.some((d) => d.name.toLowerCase().includes(queryLower));
-        if (!restMatch && !dishMatch) continue;
+        const restHaystack = `${r.name} ${r.cuisine} ${r.description}`.toLowerCase();
+        const exactRest = restHaystack.includes(queryLower);
+        const exactDish = menu.some((d) => d.name.toLowerCase().includes(queryLower));
+        if (!exactRest && !exactDish) {
+          const tokenRest = queryTokens.some((tok) => restHaystack.includes(tok));
+          const tokenDish = menu.some((d) => {
+            const dn = d.name.toLowerCase();
+            return queryTokens.some((tok) => dn.includes(tok));
+          });
+          if (!tokenRest && !tokenDish) continue;
+        }
       }
 
       if (filters.max_price !== undefined && !menu.some((d) => d.price <= filters.max_price!)) {

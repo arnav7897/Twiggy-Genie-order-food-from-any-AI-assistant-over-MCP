@@ -748,6 +748,16 @@ export async function runGenieTurn(userText: string, deps: GenieTurnDeps): Promi
       const emptyMsg = await explainEmptySearch(lastSearchCity, lastSearchQuery);
       finalReply = emptyMsg;
       if (emptyMsg.includes('closed right now')) break;
+      // If city IS open, show open options once instead of leaving user at a dead end
+      const openFallback = await callTool('search_restaurants', { city: lastSearchCity, limit: 4 });
+      const fallbackRests =
+        (openFallback.data.restaurants as Array<{ name?: string; cuisine?: string }>) ?? [];
+      if (!openFallback.isError && fallbackRests.length > 0) {
+        renderToolCard('search_restaurants', openFallback);
+        const label = lastSearchQuery ? ` for ${lastSearchQuery}` : '';
+        finalReply = `I didn't find an exact match${label} open in ${lastSearchCity} right now, so here are the ${fallbackRests.length} open spots you can order from.`;
+        break;
+      }
     }
   }
 
