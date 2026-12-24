@@ -4,6 +4,7 @@ import type { AuthService, UserProfile } from '../../domain/auth.js';
 import type { CartService } from '../../domain/cart.js';
 import type { CatalogueIndex } from '../../domain/catalogue.js';
 import type { OrderService } from '../../domain/orders.js';
+import { filterMenuByPolicy } from '../../policy/engine.js';
 import { AppError } from '../../shared/errors.js';
 import { getAuthUser, optionalUserAuth, requireUserAuth } from '../middleware/auth.js';
 
@@ -89,7 +90,7 @@ export function createCommerceRouter(deps: {
     }
   });
 
-  router.get('/restaurants/:id/menu', (req, res, next) => {
+  router.get('/restaurants/:id/menu', optionalUserAuth(auth), (req, res, next) => {
     try {
       const parsed = MenuQuerySchema.safeParse(req.query);
       if (!parsed.success) {
@@ -98,8 +99,17 @@ export function createCommerceRouter(deps: {
           details: { issues: parsed.error.issues },
         });
       }
-      const menu = catalogue.getMenu(req.params.id, parsed.data);
-      res.status(200).json(menu);
+      const restId = String(req.params.id);
+      const user = res.locals.user as UserProfile | undefined;
+      const menu = catalogue.getMenu(restId, parsed.data);
+      if (!user) {
+        res.status(200).json(menu);
+        return;
+      }
+      const allDishes = catalogue.getDishesForRestaurant(restId);
+      const { hidden_by_profile } = filterMenuByPolicy(allDishes, user);
+      const { safe } = filterMenuByPolicy(menu.dishes, user);
+      res.status(200).json({ ...menu, dishes: safe, hidden_by_profile, total_matching: safe.length });
     } catch (err) {
       next(err);
     }

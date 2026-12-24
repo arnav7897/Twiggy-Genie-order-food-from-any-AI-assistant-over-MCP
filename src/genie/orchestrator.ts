@@ -63,6 +63,64 @@ const LoopStepSchema = z.object({
   options: z.array(z.string()).max(3).optional(),
 });
 
+const GENERIC_SEARCH_TOKENS = new Set([
+  'top',
+  'best',
+  'good',
+  'popular',
+  'safe',
+  'open',
+  'nearby',
+  'all',
+  'show',
+  'find',
+  'order',
+  'get',
+  'me',
+  'some',
+  'something',
+  'anything',
+  'restaurants',
+  'restaurant',
+  'places',
+  'place',
+  'spots',
+  'spot',
+  'food',
+  'foods',
+  'options',
+  'dishes',
+  'dish',
+  'meals',
+  'meal',
+  'veg',
+  'vegetarian',
+  'nonveg',
+  'non-veg',
+  'jain',
+  'egg',
+  'eggetarian',
+  'spicy',
+  'teekha',
+  'mild',
+  'cheap',
+  'fast',
+  'quick',
+  'under',
+]);
+
+export function sanitizeSearchQuery(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const kept = raw
+    .trim()
+    .split(/\s+/)
+    .filter((tok) => {
+      const clean = tok.toLowerCase().replace(/[^a-z0-9-]/g, '');
+      return clean.length > 0 && !GENERIC_SEARCH_TOKENS.has(clean) && !/^\d+$/.test(clean);
+    });
+  return kept.length > 0 ? kept.join(' ') : undefined;
+}
+
 function extractExclusionsFromHints(hints: Hint[]): string[] {
   return hints.filter((h) => h.kind === 'exclude').map((h) => h.value);
 }
@@ -73,11 +131,16 @@ function summarizeOutcome(tool: string, outcome: McpToolOutcome): string {
     return `${err?.code ?? 'ERROR'}: ${err?.message ?? 'failed'}`;
   }
   if (tool === 'search_restaurants') {
-    const list = (outcome.data.restaurants as unknown[]) ?? [];
-    return `${list.length} restaurant(s) found`;
+    const list = (outcome.data.restaurants as Array<{ name?: string }>) ?? [];
+    const names = list
+      .slice(0, 3)
+      .map((r) => r.name)
+      .filter(Boolean)
+      .join(', ');
+    return names ? `${list.length} restaurant(s) found (${names})` : `${list.length} restaurant(s) found`;
   }
   if (tool === 'get_menu') {
-    const list = (outcome.data.dishes as unknown[]) ?? [];
+    const list = (outcome.data.dishes as Array<{ name?: string }>) ?? [];
     const hidden = Number(outcome.data.hidden_by_profile ?? 0);
     return `${list.length} safe dish(es) (${hidden} hidden)`;
   }
@@ -100,6 +163,8 @@ function buildCompactContext(user: UserProfile, session: GenieSession, hints: Hi
   return JSON.stringify({
     profile: { diet: user.diet, allergens: user.allergens, city: user.city, budget: user.budget },
     state: session.state,
+    lastRestaurants: session.lastRestaurants.slice(0, 5),
+    lastDishes: session.lastDishes.slice(0, 8),
     lastRestaurantIds: session.lastRestaurantIds.slice(0, 5),
     lastDishIds: session.lastDishIds.slice(0, 8),
     lastRestaurantId: session.lastRestaurantId,
@@ -113,12 +178,14 @@ function buildCompactContext(user: UserProfile, session: GenieSession, hints: Hi
 
 const PARSE_SYSTEM_PROMPT = `You parse food-ordering messages for Twiggy Genie.
 Respond with JSON ONLY:
-{"intent":"search|add_item|set_quantity|remove_item|track|preview|swap|clarify","confidence":0.0-1.0,"actions":[{...}],"question":"optional single question if confidence<0.8","options":["opt1","opt2"]}
+{"intent":"search|add_item|set_quantity|remove_item|track|preview|swap|clarify","confidence":0.0-1.0,"actions":[{...}],"question":"optional single warm natural question if confidence<0.8","options":["opt1","opt2"]}
 Rules:
 - Never rewrite user text. Use "hints" alongside the raw message.
+- ONLY reference dishes from context.lastDishes when suggesting options. NEVER invent dish names from a restaurant's name (e.g. a restaurant called "Biryani Hub" might serve salads/bowls).
+- If context.lastDishes is empty and the user asks for dish suggestions from a restaurant, route to loop (intent="clarify", confidence=0.85, actions=[{},{}]) so the loop calls get_menu first.
 - Resolve Hinglish numerals ("do"=2, "char"=4, "teen"=3, "ek"=1) strictly from context. If ambiguous, set confidence < 0.8 and ask one short question with 2-3 options.
 - Action keys:
-  - search: {city?, cuisine?, query?, max_price?, max_spice?, max_eta_minutes?, exclude?: string[]}
+  - search: {city?, cuisine?, query?, max_price?, max_eta_minutes?, exclude?: string[]} (set query ONLY to a specific dish/cuisine noun like "biryani" or "dosa"; omit query for generic requests like "show top restaurants" or "spicy veg")
   - add_item: {dish_id?, quantity?, replace_cart?, exclude?: string[]}
   - set_quantity: {dish_id?, quantity}
   - remove_item: {dish_id?}
@@ -126,16 +193,23 @@ Rules:
   - preview: {budget?}
 - Never output place_order.`;
 
-const LOOP_SYSTEM_PROMPT = `You are Twiggy Genie's bounded tool loop (max 4 steps).
-Allowed tools: search_restaurants, get_menu, add_to_cart, view_cart, preview_order, track_order, cancel_order.
-NEVER call place_order.
+const LOOP_SYSTEM_PROMPT = `You are Twiggy Genie, a warm, helpful food-ordering assistant (bounded tool loop, max 4 steps).
+Allowed tools:
+- search_restaurants: {city?, cuisine?, query?, max_price?, max_eta_minutes?, exclude?}
+- get_menu: {restaurant_id, query?, max_price?, max_spice?, veg?}
+- add_to_cart: {dish_id, quantity?, replace_cart?, exclude?}
+- view_cart: {}
+- preview_order: {}
+- track_order: {order_id}
+- cancel_order: {order_id}
+NEVER call place_order. NEVER invent dish names—ONLY suggest dishes that appear in lastDishes or get_menu output. If the user asks which dish is best/protein-rich/spicy and lastDishes is empty, call get_menu (WITHOUT query filter) first so you can see the real menu!
 Respond with JSON ONLY:
 - To call a tool: {"tool":"<name>","args":{...}}
-- To ask one clarifying question: {"done":true,"question":"...","options":["...","..."]}
-- To finish: {"done":true,"reply":"brief helpful summary <= 40 words"}`;
+- To ask one clarifying question: {"done":true,"question":"warm natural question","options":["real dish 1","real dish 2"]}
+- To finish: {"done":true,"reply":"warm, friendly reply like a real person <= 45 words using restaurant/dish NAMES only (never raw IDs like R031 or D0001)"}`;
 
 const NARRATOR_SYSTEM_PROMPT =
-  'Summarize the result in 1 short sentence (<= 60 tokens). Mirror the user language/script (English or Hinglish roman). Do not list every item—cards are shown separately.';
+  'Summarize the result in 1 short friendly sentence (<= 45 words). Mirror the user language/script (English or Hinglish roman). Use restaurant and dish NAMES only—NEVER mention internal IDs like R001, R031, or D0001. Do not list every item—cards are shown separately.';
 
 function safeJsonParse(raw: string): unknown {
   try {
@@ -156,10 +230,98 @@ function safeJsonParse(raw: string): unknown {
 
 export async function runGenieTurn(userText: string, deps: GenieTurnDeps): Promise<void> {
   const { user, session, mcp, llm, emit } = deps;
+  const emittedRestaurantCardKeys = new Set<string>();
+  const emittedMenuCardKeys = new Set<string>();
   let toolCalls = 0;
 
   emit({ type: 'status', phase: 'routing' });
   appendTurn(session, { role: 'user', text: userText });
+
+  const normalizeExcludeArg = (args: Record<string, unknown>) => {
+    if (args.exclude === undefined || args.exclude === null) {
+      delete args.exclude;
+      return;
+    }
+    if (typeof args.exclude === 'string') {
+      const cleaned = args.exclude.trim();
+      if (cleaned) {
+        args.exclude = cleaned.split(',').map((s) => s.trim()).filter(Boolean);
+      } else {
+        delete args.exclude;
+      }
+      return;
+    }
+    if (Array.isArray(args.exclude)) {
+      const filtered = args.exclude
+        .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+        .map((s) => s.trim());
+      if (filtered.length > 0) {
+        args.exclude = filtered;
+      } else {
+        delete args.exclude;
+      }
+    } else {
+      delete args.exclude;
+    }
+  };
+
+  const explainEmptySearch = async (city: string, query?: string): Promise<string> => {
+    // First check if ANY restaurant in the city is actually open right now
+    const openCheck = await mcp.callTool('search_restaurants', { city, limit: 1 });
+    const hasOpenInCity =
+      !openCheck.isError && ((openCheck.data.restaurants as unknown[]) ?? []).length > 0;
+
+    if (hasOpenInCity) {
+      if (query) {
+        return `I couldn't find ${query} at open places in ${city} right now. Want to see other open spots nearby or try a higher budget?`;
+      }
+      return `Nothing matched all those filters in ${city} right now. Try bumping your budget or loosening the filters.`;
+    }
+
+    const closedCheck = await mcp.callTool('search_restaurants', {
+      city,
+      include_closed: true,
+      limit: 1,
+    });
+    if (closedCheck.isError) {
+      return `I couldn't find open restaurants in ${city} right now.`;
+    }
+    const closedList = (closedCheck.data.restaurants as Array<{ open_hours?: string }>) ?? [];
+    if (closedList.length === 0) {
+      return `We don't have open restaurants listed in ${city} right now.`;
+    }
+    const rawHours = closedList[0]?.open_hours ?? '10:00-23:00';
+    const [openAt = '10:00', closeAt = '23:00'] = rawHours.split('-');
+    return `All kitchens in ${city} are closed right now (usually open ${openAt} to ${closeAt} IST).`;
+  };
+
+  const buildNaturalSearchReply = async (
+    rests: Array<{ name?: string; cuisine?: string }>,
+    city: string,
+  ): Promise<string> => {
+    const names = rests
+      .slice(0, 4)
+      .map((r) => r.name)
+      .filter(Boolean);
+    const listText =
+      names.length <= 1
+        ? names[0] ?? 'a spot'
+        : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+    const fallback = `Found ${rests.length} open spot${rests.length === 1 ? '' : 's'} in ${city}: ${listText}. Want me to pull up any menu?`;
+    try {
+      return await llm.narrate(
+        NARRATOR_SYSTEM_PROMPT,
+        JSON.stringify({
+          userText,
+          tool: 'search_restaurants',
+          summary: `${rests.length} open restaurants in ${city}: ${names.join(', ')}`,
+        }),
+        { maxTokens: 60, temperature: 0.4 },
+      );
+    } catch {
+      return fallback;
+    }
+  };
 
   const callTool = async (tool: string, args: Record<string, unknown> = {}): Promise<McpToolOutcome> => {
     const t0 = Date.now();
@@ -195,17 +357,34 @@ export async function runGenieTurn(userText: string, deps: GenieTurnDeps): Promi
   const renderToolCard = (tool: string, outcome: McpToolOutcome) => {
     if (outcome.isError) return;
     if (tool === 'search_restaurants') {
-      const rests = (outcome.data.restaurants as Array<{ id: string }>) ?? [];
+      const rests = (outcome.data.restaurants as Array<{ id: string; name?: string }>) ?? [];
       session.lastRestaurantIds = rests.map((r) => r.id);
+      session.lastRestaurants = rests.map((r) => ({ id: r.id, name: String(r.name ?? r.id) }));
       if (rests[0]) session.lastRestaurantId = rests[0].id;
+      const cardKey = rests.length === 0 ? 'empty' : rests.map((r) => r.id).join(',');
+      if (emittedRestaurantCardKeys.has(cardKey)) return;
+      emittedRestaurantCardKeys.add(cardKey);
       emit({ type: 'card', cardType: 'restaurants', data: outcome.data });
       if (session.state === 'IDLE') setState('SEARCHING');
     } else if (tool === 'get_menu') {
-      const dishes = (outcome.data.dishes as Array<{ id: string }>) ?? [];
+      const dishes = (outcome.data.dishes as Array<{ id: string; name?: string; price?: number; veg_type?: string }>) ?? [];
       const rest = outcome.data.restaurant as { id?: string } | undefined;
       if (rest?.id) session.lastRestaurantId = rest.id;
-      session.lastDishIds = dishes.map((d) => d.id);
-      if (dishes[0]) session.lastDishId = dishes[0].id;
+      if (dishes.length > 0) {
+        session.lastDishIds = dishes.map((d) => d.id);
+        session.lastDishes = dishes.slice(0, 8).map((d) => ({
+          id: d.id,
+          name: String(d.name ?? d.id),
+          price: d.price,
+          veg_type: d.veg_type,
+        }));
+        if (dishes[0]) session.lastDishId = dishes[0].id;
+      }
+      // Never emit empty or duplicate menu cards inside a single turn
+      if (dishes.length === 0) return;
+      const menuKey = `${rest?.id ?? 'unknown'}:${dishes.map((d) => d.id).join(',')}`;
+      if (emittedMenuCardKeys.has(menuKey)) return;
+      emittedMenuCardKeys.add(menuKey);
       emit({ type: 'card', cardType: 'menu', data: outcome.data });
       if (session.state === 'IDLE') setState('SEARCHING');
     } else if (tool === 'add_to_cart' || tool === 'view_cart') {
@@ -312,6 +491,33 @@ export async function runGenieTurn(userText: string, deps: GenieTurnDeps): Promi
     }
   }
 
+  // 1a. Direct menu request fast path (handles R031 IDs as well as recently shown restaurant names)
+  const menuIdMatch = /\bmenu\b.*\b(R\d{3})\b|\b(R\d{3})\b.*\bmenu\b/i.exec(userText);
+  let directRestId = (menuIdMatch?.[1] ?? menuIdMatch?.[2])?.toUpperCase();
+  if (!directRestId && /\bmenu\b/i.test(userText) && session.lastRestaurants.length > 0) {
+    const lower = userText.toLowerCase();
+    const matched = session.lastRestaurants.find((r) => lower.includes(r.name.toLowerCase()));
+    if (matched) directRestId = matched.id;
+  }
+  if (directRestId) {
+    const outcome = await callTool('get_menu', { restaurant_id: directRestId, limit: 8 });
+    renderToolCard('get_menu', outcome);
+    if (outcome.isError) {
+      const err = outcome.data.error as { message?: string } | undefined;
+      finishText(err?.message ?? 'Could not load that menu right now.', 'planner');
+      return;
+    }
+    const rest = outcome.data.restaurant as { name?: string } | undefined;
+    const dishes = (outcome.data.dishes as unknown[]) ?? [];
+    const hidden = Number(outcome.data.hidden_by_profile ?? 0);
+    const hiddenMsg = hidden > 0 ? ` (${hidden} filtered for your profile)` : '';
+    finishText(
+      `Here's the safe menu for ${rest?.name ?? 'that restaurant'} — ${dishes.length} dishes ready to add${hiddenMsg}.`,
+      'planner',
+    );
+    return;
+  }
+
   // 1b. Open-prompt time-of-day + weather suggestion fast path (Bonus 2, Policy Engine enforced)
   if (isOpenPrompt(userText) && session.state === 'IDLE') {
     const suggestion = await buildTimeWeatherSuggestion(user.city);
@@ -391,6 +597,13 @@ export async function runGenieTurn(userText: string, deps: GenieTurnDeps): Promi
     if (intent === 'search') {
       executedTool = 'search_restaurants';
       const args: Record<string, unknown> = { city: user.city, limit: 5, ...action };
+      const cleanedQuery = sanitizeSearchQuery(args.query);
+      if (cleanedQuery) {
+        args.query = cleanedQuery;
+      } else {
+        delete args.query;
+      }
+      normalizeExcludeArg(args);
       if (hintExcludes.length > 0) {
         const existing = Array.isArray(args.exclude) ? (args.exclude as string[]) : [];
         args.exclude = [...new Set([...existing, ...hintExcludes])];
@@ -450,6 +663,13 @@ export async function runGenieTurn(userText: string, deps: GenieTurnDeps): Promi
       if (outcome.isError) {
         const err = outcome.data.error as { message?: string; hint?: string } | undefined;
         narration = `${err?.message ?? narration} ${err?.hint ?? ''}`.trim();
+      } else if (
+        executedTool === 'search_restaurants' &&
+        ((outcome.data.restaurants as unknown[]) ?? []).length === 0
+      ) {
+        const q = typeof action.query === 'string' ? sanitizeSearchQuery(action.query) : undefined;
+        finishText(await explainEmptySearch(String(action.city ?? user.city), q), 'planner');
+        return;
       } else {
         try {
           narration = await llm.narrate(
@@ -468,6 +688,9 @@ export async function runGenieTurn(userText: string, deps: GenieTurnDeps): Promi
 
   // 5. Bounded tool loop (max 4 steps, place_order strictly excluded)
   const stepLog: Array<{ tool: string; summary: string }> = [];
+  let lastSuccessfulRests: Array<{ name?: string; cuisine?: string }> = [];
+  let lastSearchCity = user.city;
+  let lastSearchQuery: string | undefined;
   let finalReply = '';
 
   for (let step = 0; step < MAX_LOOP_STEPS; step++) {
@@ -510,19 +733,88 @@ export async function runGenieTurn(userText: string, deps: GenieTurnDeps): Promi
     }
 
     const args = { ...(s.args ?? {}) };
-    if (s.tool === 'search_restaurants' && args.city === undefined) {
-      args.city = user.city;
+    if (s.tool === 'search_restaurants') {
+      if (args.city === undefined) args.city = user.city;
+      lastSearchCity = String(args.city);
+      const cleanedQuery = sanitizeSearchQuery(args.query);
+      if (cleanedQuery) {
+        args.query = cleanedQuery;
+        lastSearchQuery = cleanedQuery;
+      } else {
+        delete args.query;
+        lastSearchQuery = undefined;
+      }
+      normalizeExcludeArg(args);
+      if (hintExcludes.length > 0) {
+        const existing = Array.isArray(args.exclude) ? (args.exclude as string[]) : [];
+        args.exclude = [...new Set([...existing, ...hintExcludes])];
+      }
+    } else if (s.tool === 'get_menu' || s.tool === 'add_to_cart') {
+      normalizeExcludeArg(args);
     }
     const outcome = await callTool(s.tool, args);
     renderToolCard(s.tool, outcome);
     stepLog.push({ tool: s.tool, summary: summarizeOutcome(s.tool, outcome) });
+    if (s.tool === 'get_menu' && !outcome.isError) {
+      const dishes = (outcome.data.dishes as Array<{ id: string; name?: string; price?: number }>) ?? [];
+      const rest = outcome.data.restaurant as { id?: string; name?: string } | undefined;
+      const restId = String(args.restaurant_id ?? rest?.id ?? session.lastRestaurantId ?? '');
+      const restName = rest?.name ?? 'that restaurant';
+      if (dishes.length === 0 && restId && args.query) {
+        const fullMenu = await callTool('get_menu', { restaurant_id: restId, limit: 8 });
+        const fullDishes =
+          (fullMenu.data.dishes as Array<{ id: string; name?: string; price?: number }>) ?? [];
+        if (!fullMenu.isError && fullDishes.length > 0) {
+          renderToolCard('get_menu', fullMenu);
+          const sampleNames = fullDishes
+            .slice(0, 3)
+            .map((d) => d.name)
+            .filter(Boolean)
+            .join(', ');
+          finalReply = `I didn't find ${String(args.query)} at ${restName}, but they have ${sampleNames}. Want one of these, or should I suggest another restaurant that serves ${String(args.query)}?`;
+          break;
+        }
+      }
+      if (dishes.length > 0 && !s.reply) {
+        const sampleNames = dishes
+          .slice(0, 3)
+          .map((d) => d.name)
+          .filter(Boolean)
+          .join(', ');
+        stepLog.push({ tool: 'get_menu', summary: `${restName} dishes: ${sampleNames}` });
+      }
+    }
+    if (s.tool === 'search_restaurants' && !outcome.isError) {
+      const rests = (outcome.data.restaurants as Array<{ name?: string; cuisine?: string }>) ?? [];
+      if (rests.length > 0) {
+        lastSuccessfulRests = rests;
+        finalReply = await buildNaturalSearchReply(rests, lastSearchCity);
+        break;
+      }
+      const emptyMsg = await explainEmptySearch(lastSearchCity, lastSearchQuery);
+      finalReply = emptyMsg;
+      if (emptyMsg.includes('closed right now')) break;
+      // If city IS open, show open options once instead of leaving user at a dead end
+      const openFallback = await callTool('search_restaurants', { city: lastSearchCity, limit: 4 });
+      const fallbackRests =
+        (openFallback.data.restaurants as Array<{ name?: string; cuisine?: string }>) ?? [];
+      if (!openFallback.isError && fallbackRests.length > 0) {
+        renderToolCard('search_restaurants', openFallback);
+        const label = lastSearchQuery ? ` for ${lastSearchQuery}` : '';
+        finalReply = `I didn't find an exact match${label} open in ${lastSearchCity} right now, so here are the ${fallbackRests.length} open spots you can order from.`;
+        break;
+      }
+    }
   }
 
   if (!finalReply) {
-    finalReply =
-      stepLog.length > 0
-        ? `Done: ${stepLog.map((s) => s.summary).join('; ')}.`
-        : 'Could you clarify what you would like to order?';
+    if (lastSuccessfulRests.length > 0) {
+      finalReply = await buildNaturalSearchReply(lastSuccessfulRests, lastSearchCity);
+    } else if (stepLog.length > 0) {
+      finalReply = await explainEmptySearch(lastSearchCity, lastSearchQuery);
+    } else {
+      finalReply = 'Could you tell me what dish or cuisine you are in the mood for?';
+    }
   }
   finishText(finalReply, 'loop');
 }
