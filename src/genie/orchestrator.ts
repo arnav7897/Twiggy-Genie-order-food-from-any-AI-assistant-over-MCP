@@ -228,9 +228,24 @@ function safeJsonParse(raw: string): unknown {
 export async function runGenieTurn(userText: string, deps: GenieTurnDeps): Promise<void> {
   const { user, session, mcp, llm, emit } = deps;
   let toolCalls = 0;
+  let emittedEmptyRestaurantCard = false;
 
   emit({ type: 'status', phase: 'routing' });
   appendTurn(session, { role: 'user', text: userText });
+
+  const checkCityClosedMessage = async (city: string): Promise<string | null> => {
+    const check = await mcp.callTool('search_restaurants', {
+      city,
+      include_closed: true,
+      limit: 1,
+    });
+    if (check.isError) return null;
+    const closedList = (check.data.restaurants as Array<{ open_hours?: string }>) ?? [];
+    if (closedList.length === 0) return null;
+    const rawHours = closedList[0]?.open_hours ?? '10:00-23:00';
+    const [openAt = '10:00', closeAt = '23:00'] = rawHours.split('-');
+    return `All ${city} restaurants are closed right now (open ${openAt} to ${closeAt} IST).`;
+  };
 
   const callTool = async (tool: string, args: Record<string, unknown> = {}): Promise<McpToolOutcome> => {
     const t0 = Date.now();
@@ -270,6 +285,10 @@ export async function runGenieTurn(userText: string, deps: GenieTurnDeps): Promi
       session.lastRestaurantIds = rests.map((r) => r.id);
       session.lastRestaurants = rests.map((r) => ({ id: r.id, name: String(r.name ?? r.id) }));
       if (rests[0]) session.lastRestaurantId = rests[0].id;
+      if (rests.length === 0) {
+        if (emittedEmptyRestaurantCard) return;
+        emittedEmptyRestaurantCard = true;
+      }
       emit({ type: 'card', cardType: 'restaurants', data: outcome.data });
       if (session.state === 'IDLE') setState('SEARCHING');
     } else if (tool === 'get_menu') {
@@ -555,6 +574,15 @@ export async function runGenieTurn(userText: string, deps: GenieTurnDeps): Promi
       if (outcome.isError) {
         const err = outcome.data.error as { message?: string; hint?: string } | undefined;
         narration = `${err?.message ?? narration} ${err?.hint ?? ''}`.trim();
+      } else if (
+        executedTool === 'search_restaurants' &&
+        ((outcome.data.restaurants as unknown[]) ?? []).length === 0
+      ) {
+        const closedMsg = await checkCityClosedMessage(user.city);
+        if (closedMsg) {
+          finishText(closedMsg, 'planner');
+          return;
+        }
       } else {
         try {
           narration = await llm.narrate(
@@ -627,6 +655,17 @@ export async function runGenieTurn(userText: string, deps: GenieTurnDeps): Promi
     const outcome = await callTool(s.tool, args);
     renderToolCard(s.tool, outcome);
     stepLog.push({ tool: s.tool, summary: summarizeOutcome(s.tool, outcome) });
+    if (
+      s.tool === 'search_restaurants' &&
+      !outcome.isError &&
+      ((outcome.data.restaurants as unknown[]) ?? []).length === 0
+    ) {
+      const closedMsg = await checkCityClosedMessage(String(args.city ?? user.city));
+      if (closedMsg) {
+        finalReply = closedMsg;
+        break;
+      }
+    }
   }
 
   if (!finalReply) {

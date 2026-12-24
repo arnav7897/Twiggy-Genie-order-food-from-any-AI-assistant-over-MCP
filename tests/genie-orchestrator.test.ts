@@ -166,12 +166,53 @@ describe.skipIf(!runIntegration)('Genie orchestrator + in-memory MCP client', ()
     expect(restCard).toBeDefined();
   });
 
+  it('deduplicates repeated empty restaurant cards in the bounded loop and reports closed hours', async () => {
+    const user = await newUser('veg');
+    const session = createEmptySession(user.id);
+    const events: GenieEvent[] = [];
+
+    const stubMcp = {
+      async callTool(_name: string, args: Record<string, unknown> = {}) {
+        if (args.include_closed) {
+          return {
+            isError: false,
+            data: { restaurants: [{ id: 'R001', open_hours: '10:00-23:00' }] },
+          };
+        }
+        return { isError: false, data: { restaurants: [] } };
+      },
+      async close() {},
+    };
+
+    const loopLlm = makeStubLlm([
+      JSON.stringify({ intent: 'search', confidence: 0.5, actions: [{}, {}] }),
+      JSON.stringify({ tool: 'search_restaurants', args: { city: 'Bengaluru' } }),
+      JSON.stringify({ tool: 'search_restaurants', args: { city: 'Bengaluru' } }),
+      JSON.stringify({ tool: 'search_restaurants', args: { city: 'Bengaluru' } }),
+    ]);
+
+    await runGenieTurn('what are popular restaurants near me', {
+      user,
+      session,
+      mcp: stubMcp,
+      llm: loopLlm,
+      emit: (e) => events.push(e),
+    });
+
+    const emptyCards = events.filter((e) => e.type === 'card' && e.cardType === 'restaurants');
+    expect(emptyCards).toHaveLength(1);
+    const delta = events.find((e) => e.type === 'delta');
+    expect(delta && 'text' in delta ? delta.text : '').toContain(
+      'All Bengaluru restaurants are closed right now (open 10:00 to 23:00 IST).',
+    );
+  });
+
   it('fast-paths direct menu requests like "show menu for R001" without LLM ambiguity', async () => {
     const user = await newUser('veg');
     const session = createEmptySession(user.id);
     const mcp = await createInMemoryMcpClient({ user, catalogue, cart, confirmation, orders });
     const events: GenieEvent[] = [];
-    const rest = catalogue.searchRestaurants({ city: 'Bengaluru', limit: 1 })[0]!;
+    const rest = catalogue.searchRestaurants({ city: 'Bengaluru', include_closed: true, limit: 1 })[0]!;
 
     const throwingLlm: LlmClient = {
       async generateJson() {
@@ -223,7 +264,7 @@ describe.skipIf(!runIntegration)('Genie orchestrator + in-memory MCP client', ()
     const session = createEmptySession(user.id);
     const mcp = await createInMemoryMcpClient({ user, catalogue, cart, confirmation, orders });
 
-    const rests = catalogue.searchRestaurants({ city: 'Bengaluru', limit: 2 });
+    const rests = catalogue.searchRestaurants({ city: 'Bengaluru', include_closed: true, limit: 2 });
     const dish = catalogue
       .getDishesForRestaurant(rests[0]!.id)
       .find((d) => d.veg_type === 'veg')!;
