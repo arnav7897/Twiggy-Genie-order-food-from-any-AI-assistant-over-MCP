@@ -1,13 +1,13 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   API_BASE,
   addCartItem,
+  cancelOrderApi,
   clearCartApi,
   fetchCart,
   fetchOrders,
   fetchProfile,
   fetchRestaurantMenu,
-  getMcpEndpoint,
   mintDemoToken,
   resetChatSession,
   setCartQty,
@@ -23,6 +23,7 @@ import {
 import { AuthModal, ExitConfirmModal, McpDrawer, ProfileDrawer } from './components/Drawers';
 import { Landing } from './components/Landing';
 import { DietMark, OrderStepper } from './components/Marks';
+import { OrdersPage } from './components/OrdersPage';
 import { WalkthroughOverlay } from './components/Walkthrough';
 
 interface Message {
@@ -35,6 +36,8 @@ interface Message {
   route?: string;
   errorCode?: string;
 }
+
+type AppView = 'landing' | 'genie' | 'orders';
 
 const CITIES = ['Bengaluru', 'Mumbai', 'Delhi', 'Hyderabad', 'Chennai', 'Pune'];
 const DIETS: Diet[] = ['veg', 'jain', 'eggetarian', 'nonveg'];
@@ -49,6 +52,25 @@ const EMPTY_CART: CartView = {
   item_count: 0,
 };
 
+function parseRoute(pathname: string): {
+  view: AppView;
+  orderId: string | null;
+  modal: 'none' | 'login' | 'signup' | 'profile' | 'mcp-setup';
+} {
+  const clean = pathname.replace(/\/+$/, '') || '/';
+  if (clean === '/orders') return { view: 'orders', orderId: null, modal: 'none' };
+  const orderMatch = /^\/orders\/([^/]+)$/.exec(clean);
+  if (orderMatch?.[1]) {
+    return { view: 'orders', orderId: decodeURIComponent(orderMatch[1]), modal: 'none' };
+  }
+  if (clean === '/genie' || clean === '/chat') return { view: 'genie', orderId: null, modal: 'none' };
+  if (clean === '/login') return { view: 'landing', orderId: null, modal: 'login' };
+  if (clean === '/signup') return { view: 'landing', orderId: null, modal: 'signup' };
+  if (clean === '/profile') return { view: 'genie', orderId: null, modal: 'profile' };
+  if (clean === '/mcp-setup') return { view: 'landing', orderId: null, modal: 'mcp-setup' };
+  return { view: 'landing', orderId: null, modal: 'none' };
+}
+
 function formatDietLabel(d: Diet): string {
   if (d === 'veg') return 'Veg';
   if (d === 'jain') return 'Jain';
@@ -62,38 +84,42 @@ function formatSpiceLabel(level: number): { text: string; cls: string } {
   return { text: 'Mild', cls: 'mild' };
 }
 
+function formatOrderState(state: string): string {
+  return state
+    .toLowerCase()
+    .replaceAll('_', ' ')
+    .replace(/^\w/, (c) => c.toUpperCase());
+}
+
 function sanitizeDisplayBubble(raw?: string): string | undefined {
   if (!raw) return raw;
-  // Clean stray internal database IDs if an external LLM ever echoes them
   return raw
     .replace(/\s*\([RD]\d{3,4}\)/g, '')
     .replace(/\b[RD]\d{3,4}\b[:,]?\s*/g, '')
+    .replace(/\s*—\s*/g, ', ')
     .replace(/\s{2,}/g, ' ')
     .trim();
 }
 
 function describeToolThinking(tool: string, city: string, diet: Diet, allergens: string[]): string {
-  const guardLabel = [
-    formatDietLabel(diet),
-    ...allergens.map((a) => `No ${a}`),
-  ].join(' + ');
+  const guardLabel = [formatDietLabel(diet), ...allergens.map((a) => `no ${a}`)].join(', ');
   switch (tool) {
     case 'search_restaurants':
-      return `Searching ${city} restaurants · applying ${guardLabel} guardrails…`;
+      return `Searching ${city} restaurants (${guardLabel})...`;
     case 'get_menu':
-      return `Loading safe menu · filtering unsafe dishes (${guardLabel})…`;
+      return `Loading menu (${guardLabel})...`;
     case 'add_to_cart':
-      return `Verifying ingredient safety & adding to cart…`;
+      return 'Checking ingredients and updating cart...';
     case 'preview_order':
-      return `Re-checking live guardrails & generating confirmation ticket…`;
+      return 'Re-checking guardrails and building preview...';
     case 'place_order':
-      return `Placing atomic order & opening live tracker…`;
+      return 'Placing order...';
     case 'track_order':
-      return `Checking live delivery timeline…`;
+      return 'Checking order status...';
     case 'cancel_order':
-      return `Cancelling order cleanly…`;
+      return 'Cancelling order...';
     default:
-      return `Running ${tool}…`;
+      return `Running ${tool}...`;
   }
 }
 
@@ -139,21 +165,37 @@ export function App() {
   const [sending, setSending] = useState(false);
   const [thinkingText, setThinkingText] = useState<string>('');
   const [launching, setLaunching] = useState(false);
-  const [copiedMcp, setCopiedMcp] = useState(false);
   const [activeMenuRestId, setActiveMenuRestId] = useState<string | null>(null);
   const [loadingMenuRestId, setLoadingMenuRestId] = useState<string | null>(null);
   const [expandedTraceMsgIds, setExpandedTraceMsgIds] = useState<Record<string, boolean>>({});
   const [openPolicyTooltipId, setOpenPolicyTooltipId] = useState<string | null>(null);
+  const [cancellingInline, setCancellingInline] = useState(false);
+
+  // URL-synced view state
+  const [view, setView] = useState<AppView>(() => parseRoute(window.location.pathname).view);
+  const [selectedOrderId, setSelectedOrderId] = useState<string | null>(
+    () => parseRoute(window.location.pathname).orderId,
+  );
 
   // Preference state for landing top bar before session exists
   const [prefCity, setPrefCity] = useState('Bengaluru');
   const [prefDiet, setPrefDiet] = useState<Diet>('veg');
 
-  // Drawers, modals & walkthrough toggles (MCP Trace collapsed by default!)
-  const [mcpDrawerOpen, setMcpDrawerOpen] = useState(false);
-  const [mcpDrawerTab, setMcpDrawerTab] = useState<'trace' | 'setup'>('trace');
-  const [profileOpen, setProfileOpen] = useState(false);
-  const [authOpen, setAuthOpen] = useState(false);
+  // Drawers, modals & walkthrough toggles (MCP Trace collapsed by default)
+  const [mcpDrawerOpen, setMcpDrawerOpen] = useState(
+    () => parseRoute(window.location.pathname).modal === 'mcp-setup',
+  );
+  const [mcpDrawerTab, setMcpDrawerTab] = useState<'trace' | 'setup'>('setup');
+  const [profileOpen, setProfileOpen] = useState(
+    () => parseRoute(window.location.pathname).modal === 'profile',
+  );
+  const [authOpen, setAuthOpen] = useState(() => {
+    const m = parseRoute(window.location.pathname).modal;
+    return m === 'login' || m === 'signup';
+  });
+  const [authMode, setAuthMode] = useState<'login' | 'signup'>(() =>
+    parseRoute(window.location.pathname).modal === 'signup' ? 'signup' : 'login',
+  );
   const [exitConfirmOpen, setExitConfirmOpen] = useState(false);
   const [mobileCartOpen, setMobileCartOpen] = useState(false);
   const [walkthroughOpen, setWalkthroughOpen] = useState(false);
@@ -161,6 +203,44 @@ export function App() {
 
   const bottomRef = useRef<HTMLDivElement>(null);
   const streamAbortRef = useRef<AbortController | null>(null);
+
+  const navigate = useCallback((path: string, replace = false) => {
+    if (typeof window === 'undefined') return;
+    if (replace) {
+      window.history.replaceState(null, '', path);
+    } else if (window.location.pathname !== path) {
+      window.history.pushState(null, '', path);
+    }
+    const parsed = parseRoute(path);
+    setView(parsed.view);
+    setSelectedOrderId(parsed.orderId);
+    if (parsed.modal === 'login' || parsed.modal === 'signup') {
+      setAuthMode(parsed.modal);
+      setAuthOpen(true);
+    } else if (parsed.modal === 'profile') {
+      setProfileOpen(true);
+    } else if (parsed.modal === 'mcp-setup') {
+      setMcpDrawerTab('setup');
+      setMcpDrawerOpen(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    function onPopState() {
+      const parsed = parseRoute(window.location.pathname);
+      setView(parsed.view);
+      setSelectedOrderId(parsed.orderId);
+      setAuthOpen(parsed.modal === 'login' || parsed.modal === 'signup');
+      if (parsed.modal === 'login' || parsed.modal === 'signup') setAuthMode(parsed.modal);
+      setProfileOpen(parsed.modal === 'profile');
+      if (parsed.modal === 'mcp-setup') {
+        setMcpDrawerTab('setup');
+        setMcpDrawerOpen(true);
+      }
+    }
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   // Restore saved session silently on reload
   useEffect(() => {
@@ -187,7 +267,7 @@ export function App() {
                 {
                   id: 'welcome',
                   role: 'assistant',
-                  text: `Welcome back! Your ${formatDietLabel(u.diet)}${u.allergens.length ? ` · ${u.allergens.map((a) => `No ${a}`).join(', ')}` : ''} guardrails are active for ${u.city}. What are you craving today?`,
+                  text: `Active guardrails: ${formatDietLabel(u.diet)}${u.allergens.length ? `, no ${u.allergens.join(', ')}` : ''} in ${u.city}. Ask for restaurants or dishes in English or Hinglish.`,
                   options: [
                     'Show top restaurants',
                     'Spicy veg under ₹300, no peanuts',
@@ -197,26 +277,30 @@ export function App() {
               ],
         );
         setUser(u);
+        if (window.location.pathname === '/') {
+          navigate('/genie', true);
+        }
       } catch {
         if (!cancelled) {
           localStorage.removeItem('twiggy_token');
           setToken('');
+          navigate('/', true);
         }
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [token, user]);
+  }, [token, user, navigate]);
 
   // Trigger 4-step walkthrough once on first workspace entry
   useEffect(() => {
-    if (!user) return;
+    if (!user || view !== 'genie') return;
     if (!localStorage.getItem(WALKTHROUGH_STORAGE_KEY)) {
       setWalkthroughStep(0);
       setWalkthroughOpen(true);
     }
-  }, [user]);
+  }, [user, view]);
 
   // Live SSE order tracking stream for active order
   useEffect(() => {
@@ -260,8 +344,10 @@ export function App() {
   }, [token, activeOrder?.id, activeOrder?.state]);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, thinkingText]);
+    if (view === 'genie') {
+      bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [messages, thinkingText, view]);
 
   function finishWalkthrough() {
     localStorage.setItem(WALKTHROUGH_STORAGE_KEY, '1');
@@ -269,6 +355,7 @@ export function App() {
   }
 
   function replayWalkthrough() {
+    if (view !== 'genie') navigate('/genie');
     setWalkthroughStep(0);
     setWalkthroughOpen(true);
   }
@@ -284,12 +371,18 @@ export function App() {
     setActiveConfirmationId(null);
     setActiveMenuRestId(null);
     setGenieState('IDLE');
-    setCart(await fetchCart(tok));
+    const [c, orders] = await Promise.all([fetchCart(tok), fetchOrders(tok)]);
+    setCart(c);
+    if (orders[0] && orders[0].state !== 'DELIVERED' && orders[0].state !== 'CANCELLED') {
+      setActiveOrder(orders[0]);
+    } else {
+      setActiveOrder(null);
+    }
     setMessages([
       {
         id: 'welcome',
         role: 'assistant',
-        text: `Hi ${u.is_eval ? 'there' : u.name}! Your ${formatDietLabel(u.diet)}${u.allergens.length ? ` · ${u.allergens.map((a) => `No ${a}`).join(', ')}` : ''} guardrails are active in ${u.city}. Tell me what you'd like to eat in English or Hinglish!`,
+        text: `Active guardrails: ${formatDietLabel(u.diet)}${u.allergens.length ? `, no ${u.allergens.join(', ')}` : ''} in ${u.city}. Ask for restaurants or dishes in English or Hinglish.`,
         options: [
           'Show top restaurants',
           'Spicy veg under ₹300, no peanuts',
@@ -297,6 +390,7 @@ export function App() {
         ],
       },
     ]);
+    navigate('/genie');
     if (initialPrompt) {
       setTimeout(() => void sendMessageWithToken(tok, initialPrompt, u), 60);
     }
@@ -315,25 +409,6 @@ export function App() {
     } finally {
       setLaunching(false);
     }
-  }
-
-  async function copyMcpQuick() {
-    const endpoint = getMcpEndpoint();
-    const snippet = JSON.stringify(
-      {
-        mcpServers: {
-          'twiggy-genie': {
-            url: endpoint,
-            headers: { Authorization: `Bearer ${token || '<TOKEN>'}` },
-          },
-        },
-      },
-      null,
-      2,
-    );
-    await navigator.clipboard.writeText(snippet);
-    setCopiedMcp(true);
-    setTimeout(() => setCopiedMcp(false), 1800);
   }
 
   async function handleTopbarCity(nextCity: string) {
@@ -368,7 +443,7 @@ export function App() {
       {
         id: `sys-${Date.now()}`,
         role: 'assistant',
-        text: `Updated your guardrails to ${formatDietLabel(updated.diet)} in ${updated.city}${updated.allergens.length ? ` · blocking ${updated.allergens.join(', ')}` : ''}${updated.budget ? ` · budget ₹${updated.budget}` : ''}. Every menu and checkout re-verifies automatically.`,
+        text: `Guardrails updated: ${formatDietLabel(updated.diet)}, ${updated.city}${updated.allergens.length ? `, no ${updated.allergens.join(', ')}` : ''}${updated.budget ? `, budget ₹${updated.budget}` : ''}.`,
         options: ['Show top restaurants'],
       },
     ]);
@@ -389,6 +464,7 @@ export function App() {
     setWalkthroughOpen(false);
     setMcpDrawerOpen(false);
     setProfileOpen(false);
+    setAuthOpen(false);
     setMobileCartOpen(false);
     setSending(false);
     setThinkingText('');
@@ -402,8 +478,8 @@ export function App() {
     setMessages([]);
     setAllTraces([]);
     setGenieState('IDLE');
+    navigate('/', true);
     if (typeof window !== 'undefined') {
-      window.history.replaceState(null, '', '/');
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
     if (prevToken) {
@@ -413,6 +489,7 @@ export function App() {
 
   function requestExit() {
     if (!user) {
+      navigate('/', true);
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
@@ -423,6 +500,36 @@ export function App() {
     performImmediateExit();
   }
 
+  async function handleCancelActiveOrder(orderId: string) {
+    if (!token || cancellingInline) return;
+    setCancellingInline(true);
+    try {
+      const updated = await cancelOrderApi(token, orderId);
+      setActiveOrder(updated);
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `cancel-${Date.now()}`,
+          role: 'assistant',
+          text: 'Order cancelled.',
+          cards: [{ cardType: 'order', data: { order: updated } }],
+        },
+      ]);
+    } catch (err) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `cancel-err-${Date.now()}`,
+          role: 'assistant',
+          errorCode: 'CANCEL_FAILED',
+          text: err instanceof Error ? err.message : 'Order could not be cancelled.',
+        },
+      ]);
+    } finally {
+      setCancellingInline(false);
+    }
+  }
+
   async function handleViewRestaurantMenu(restaurantId: string, restaurantName: string) {
     if (!token || loadingMenuRestId) return;
 
@@ -430,7 +537,7 @@ export function App() {
     const assistantId = `a-${Date.now() + 1}`;
     setActiveMenuRestId(restaurantId);
     setLoadingMenuRestId(restaurantId);
-    setThinkingText(`Loading ${restaurantName} menu · applying dietary guardrails…`);
+    setThinkingText(`Loading ${restaurantName} menu...`);
 
     setMessages((prev) => [
       ...prev,
@@ -449,16 +556,15 @@ export function App() {
         ok: true,
         duration_ms: elapsed,
         route: 'direct',
-        summary: `${menu.dishes.length} safe dish(es) (${hidden} filtered by policy)`,
+        summary: `${menu.dishes.length} dish(es), ${hidden} hidden`,
       };
       setAllTraces((prev) => [...prev, traceEntry]);
 
-      const hiddenPhrase =
-        hidden > 0 ? ` (${hidden} unsafe dishes filtered out for your profile)` : '';
+      const hiddenPhrase = hidden > 0 ? ` (${hidden} filtered by policy)` : '';
       const summaryText =
         menu.dishes.length > 0
-          ? `Here's the verified menu for ${menu.restaurant.name} — ${menu.dishes.length} safe dishes ready to add${hiddenPhrase}.`
-          : `No dishes at ${menu.restaurant.name} matched your active dietary and allergen filters.`;
+          ? `${menu.restaurant.name}: ${menu.dishes.length} dishes shown${hiddenPhrase}.`
+          : `No dishes at ${menu.restaurant.name} match your active filters.`;
 
       setMessages((prev) =>
         prev.map((m) =>
@@ -473,12 +579,10 @@ export function App() {
         ),
       );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Could not load menu right now.';
+      const msg = err instanceof Error ? err.message : 'Menu could not be loaded. Try again.';
       setMessages((prev) =>
         prev.map((m) =>
-          m.id === assistantId
-            ? { ...m, errorCode: 'MENU_ERROR', text: msg }
-            : m,
+          m.id === assistantId ? { ...m, errorCode: 'MENU_ERROR', text: msg } : m,
         ),
       );
     } finally {
@@ -502,7 +606,7 @@ export function App() {
 
     setInput('');
     setSending(true);
-    setThinkingText('Thinking…');
+    setThinkingText('Thinking...');
 
     const controller = new AbortController();
     streamAbortRef.current = controller;
@@ -543,7 +647,7 @@ export function App() {
           text: m.text ? `${m.text} ${slice}` : slice,
         }));
         if (idx < words.length) {
-          setTimeout(tick, 24);
+          setTimeout(tick, 20);
         }
       };
       tick();
@@ -555,11 +659,9 @@ export function App() {
         trimmed,
         (ev: ChatEvent) => {
           if (ev.type === 'status') {
-            setThinkingText('Understanding your request…');
+            setThinkingText('Parsing request...');
           } else if (ev.type === 'tool_start' && ev.tool) {
-            setThinkingText(
-              describeToolThinking(ev.tool, cityLabel, dietLabel, allergenList),
-            );
+            setThinkingText(describeToolThinking(ev.tool, cityLabel, dietLabel, allergenList));
             const item: ToolTraceItem = { tool: ev.tool, args: ev.args };
             updateAssistant((m) => ({ ...m, traces: [...(m.traces ?? []), item] }));
             setAllTraces((prev) => [...prev, item]);
@@ -629,7 +731,7 @@ export function App() {
             updateAssistant((m) => ({
               ...m,
               errorCode: ev.error?.code,
-              text: ev.error?.message ?? 'Request failed.',
+              text: ev.error?.message ?? 'Request failed. Try again.',
             }));
           }
         },
@@ -639,7 +741,7 @@ export function App() {
       if ((err as { name?: string })?.name !== 'AbortError') {
         updateAssistant((m) => ({
           ...m,
-          text: m.text || 'Connection interrupted. Please try again.',
+          text: m.text || 'Connection interrupted. Try sending your message again.',
         }));
       }
     } finally {
@@ -732,9 +834,11 @@ export function App() {
   const policyFilterLabel = user
     ? [
         formatDietLabel(user.diet),
-        ...user.allergens.map((a) => `${a.charAt(0).toUpperCase()}${a.slice(1)}-Free`),
-      ].join(' · ')
+        ...user.allergens.map((a) => `${a.charAt(0).toUpperCase()}${a.slice(1)}-free`),
+      ].join(', ')
     : formatDietLabel(prefDiet);
+
+  const showWorkspace = Boolean(user) && view !== 'landing';
 
   return (
     <div className="app-shell">
@@ -745,30 +849,29 @@ export function App() {
               type="button"
               className="wordmark"
               onClick={requestExit}
-              title={user ? 'Return to Twiggy // Genie home' : 'Twiggy // Genie'}
+              title={user ? 'Return to landing page' : 'Twiggy // Genie'}
             >
-              <span className="brand-tg">TG</span>
+              <span className="brand-tg" aria-hidden="true">
+                T
+              </span>
               <span>
                 Twiggy <span className="wordmark-sep">//</span> Genie
               </span>
             </button>
 
             <div className="guardrail-controls" data-tour="guardrails">
-              <div className="city-pill-wrap">
-                <span className="pin-dot" aria-hidden="true" />
-                <select
-                  className="tb-select"
-                  aria-label="Delivery city"
-                  value={prefCity}
-                  onChange={(e) => void handleTopbarCity(e.target.value)}
-                >
-                  {CITIES.map((c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <select
+                className="tb-select"
+                aria-label="Delivery city"
+                value={prefCity}
+                onChange={(e) => void handleTopbarCity(e.target.value)}
+              >
+                {CITIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
 
               <div className="tb-diet-strip" role="group" aria-label="Dietary preference">
                 {DIETS.map((d) => (
@@ -788,12 +891,29 @@ export function App() {
           <div className="topbar-right">
             {user ? (
               <>
+                <nav className="top-nav" aria-label="Workspace navigation">
+                  <button
+                    type="button"
+                    className={`tb-nav-link ${view === 'genie' ? 'active' : ''}`}
+                    onClick={() => navigate('/genie')}
+                  >
+                    Genie
+                  </button>
+                  <button
+                    type="button"
+                    className={`tb-nav-link ${view === 'orders' ? 'active' : ''}`}
+                    onClick={() => navigate('/orders')}
+                  >
+                    Orders
+                  </button>
+                </nav>
+
                 <button
                   type="button"
                   className="tb-btn ghost hide-xs"
                   onClick={replayWalkthrough}
                 >
-                  ? Walkthrough
+                  ? Tour
                 </button>
 
                 <button
@@ -805,40 +925,37 @@ export function App() {
                     setMcpDrawerOpen(true);
                   }}
                 >
-                  <span className="trace-live-dot" />
-                  <span className="num">
+                  <code className="num">
                     MCP Trace ({allTraces.length})
                     {lastTraceMs !== undefined ? ` · ${lastTraceMs}ms` : ''}
-                  </span>
+                  </code>
                 </button>
 
                 {user.is_eval ? (
-                  <div className="session-badge guest">
-                    <span className="hide-sm">Guest Sandbox · 24h</span>
+                  <span className="session-meta hide-sm">
+                    Guest sandbox
                     <button
                       type="button"
-                      className="session-upgrade-btn"
-                      onClick={() => setAuthOpen(true)}
+                      className="inline-link"
+                      onClick={() => {
+                        setAuthMode('login');
+                        setAuthOpen(true);
+                      }}
                     >
-                      Sign In
+                      Sign in
                     </button>
-                  </div>
+                  </span>
                 ) : (
                   <button
                     type="button"
-                    className="session-badge signed-in"
+                    className="tb-btn ghost hide-sm"
                     onClick={() => setProfileOpen(true)}
                   >
-                    <span className="signed-dot" />
-                    <span>Signed In · {user.name || 'Account'}</span>
+                    {user.email ?? user.name}
                   </button>
                 )}
 
-                <button
-                  type="button"
-                  className="tb-btn exit-btn"
-                  onClick={requestExit}
-                >
+                <button type="button" className="tb-btn exit-btn" onClick={requestExit}>
                   Exit
                 </button>
               </>
@@ -856,10 +973,13 @@ export function App() {
                 </button>
                 <button
                   type="button"
-                  className="tb-btn signin-outline"
-                  onClick={() => setAuthOpen(true)}
+                  className="tb-btn signin-link"
+                  onClick={() => {
+                    setAuthMode('login');
+                    setAuthOpen(true);
+                  }}
                 >
-                  Sign In
+                  Sign in
                 </button>
               </>
             )}
@@ -867,48 +987,59 @@ export function App() {
         </div>
       </header>
 
-      {!user ? (
+      {!showWorkspace ? (
         <Landing
           city={prefCity}
           onLaunchSandbox={(preset) => void launchSandbox(preset)}
-          onOpenAuth={() => setAuthOpen(true)}
-          onCopyMcpConfig={() => void copyMcpQuick()}
+          onOpenAuth={() => {
+            setAuthMode('login');
+            setAuthOpen(true);
+          }}
+          onOpenMcpSetup={() => {
+            setMcpDrawerTab('setup');
+            setMcpDrawerOpen(true);
+          }}
           launching={launching}
-          copiedMcp={copiedMcp}
+        />
+      ) : view === 'orders' ? (
+        <OrdersPage
+          token={token}
+          selectedOrderId={selectedOrderId}
+          onSelectOrder={(id) => navigate(id ? `/orders/${encodeURIComponent(id)}` : '/orders')}
+          onOrderUpdated={(updated) => {
+            if (activeOrder?.id === updated.id) setActiveOrder(updated);
+          }}
+          onBackToGenie={() => navigate('/genie')}
         />
       ) : (
         <div className="workspace">
-          {/* Main Consumer Streaming Chat & Scannable Quick-Commerce Cards */}
           <main className="chat-main" data-tour="chat">
             <div className="guardrail-strip">
               <div className="guardrail-strip-left">
-                <span className="guardrail-active-pill">✓ Guardrails Active</span>
-                <span className="guardrail-summary">
-                  <DietMark type={user.diet} label />
-                  <span className="sep">·</span>
-                  <span>{user.city}</span>
-                  {user.allergens.length > 0 && (
-                    <>
-                      <span className="sep">·</span>
-                      <span className="allergen-safe-txt">
-                        {user.allergens.map((a) => `No ${a}`).join(', ')}
-                      </span>
-                    </>
-                  )}
-                  {user.budget && (
-                    <>
-                      <span className="sep">·</span>
-                      <span className="num">Budget ₹{user.budget}</span>
-                    </>
-                  )}
-                </span>
+                <DietMark type={user!.diet} label />
+                <span className="sep">·</span>
+                <span>{user!.city}</span>
+                {user!.allergens.length > 0 && (
+                  <>
+                    <span className="sep">·</span>
+                    <span className="allergen-safe-txt">
+                      No {user!.allergens.join(', ')}
+                    </span>
+                  </>
+                )}
+                {user!.budget && (
+                  <>
+                    <span className="sep">·</span>
+                    <span className="num">Budget ₹{user!.budget}</span>
+                  </>
+                )}
               </div>
               <button
                 type="button"
                 className="edit-guardrails-btn"
                 onClick={() => setProfileOpen(true)}
               >
-                Edit Guardrails
+                Edit profile
               </button>
             </div>
 
@@ -916,12 +1047,32 @@ export function App() {
               <div className="live-order-bar">
                 <div className="live-order-head">
                   <span>
-                    Live Order · <strong>{activeOrder.restaurant_name ?? 'Kitchen'}</strong> ·{' '}
-                    <strong className="num">₹{activeOrder.total_payable}</strong>
+                    <strong>{activeOrder.restaurant_name ?? 'Order'}</strong>
+                    {' · '}
+                    <span className="num">₹{activeOrder.total_payable}</span>
                   </span>
-                  <span className={`order-pill ${activeOrder.state.toLowerCase()}`}>
-                    {activeOrder.state.replaceAll('_', ' ')}
-                  </span>
+                  <div className="live-order-actions">
+                    <span className={`order-pill ${activeOrder.state.toLowerCase()}`}>
+                      {formatOrderState(activeOrder.state)}
+                    </span>
+                    <button
+                      type="button"
+                      className="text-action-btn"
+                      onClick={() => navigate(`/orders/${encodeURIComponent(activeOrder.id)}`)}
+                    >
+                      Track
+                    </button>
+                    {(activeOrder.state === 'PLACED' || activeOrder.state === 'ACCEPTED') && (
+                      <button
+                        type="button"
+                        className="text-action-btn danger"
+                        disabled={cancellingInline}
+                        onClick={() => void handleCancelActiveOrder(activeOrder.id)}
+                      >
+                        {cancellingInline ? 'Cancelling...' : 'Cancel'}
+                      </button>
+                    )}
+                  </div>
                 </div>
                 <OrderStepper state={activeOrder.state} />
               </div>
@@ -929,8 +1080,7 @@ export function App() {
 
             <section className="chat-feed">
               {messages.map((m, mIdx) => {
-                const isLastAssistant =
-                  m.role === 'assistant' && mIdx === messages.length - 1;
+                const isLastAssistant = m.role === 'assistant' && mIdx === messages.length - 1;
                 const isCurrentlyThinking =
                   isLastAssistant &&
                   (sending || Boolean(loadingMenuRestId)) &&
@@ -950,7 +1100,6 @@ export function App() {
 
                 return (
                   <article key={m.id} className={`chat-msg ${m.role}`}>
-                    {/* ChatGPT-style Expandable Tool Execution Accordion */}
                     {m.role === 'assistant' && m.traces && m.traces.length > 0 && (
                       <div className="tool-accordion">
                         <button
@@ -963,17 +1112,13 @@ export function App() {
                             }))
                           }
                         >
-                          <span
-                            className={`tool-acc-dot ${m.traces.some((t) => t.ok === false) ? 'err' : m.traces.every((t) => t.ok !== undefined) ? 'ok' : 'run'}`}
-                          />
                           <span className="num">
                             {m.traces.every((t) => t.ok !== undefined)
-                              ? `Ran ${m.traces.length} MCP tool${m.traces.length > 1 ? 's' : ''}`
-                              : `Running ${m.traces[m.traces.length - 1]?.tool ?? 'tool'}…`}{' '}
-                            · {m.traces.map((t) => t.tool).join(', ')}
+                              ? `${m.traces.length} tool call${m.traces.length > 1 ? 's' : ''}`
+                              : `Running ${m.traces[m.traces.length - 1]?.tool ?? 'tool'}`}
                             {totalTraceMs > 0 ? ` · ${totalTraceMs}ms` : ''}
                           </span>
-                          <span className="tool-acc-chev">{traceExpanded ? '▴' : '▾'}</span>
+                          <span className="tool-acc-chev">{traceExpanded ? 'Hide' : 'Details'}</span>
                         </button>
 
                         {traceExpanded && (
@@ -981,9 +1126,9 @@ export function App() {
                             {m.traces.map((t, ti) => (
                               <div key={ti} className="tool-acc-row">
                                 <div>
-                                  <code>{t.tool}</code>
+                                  <code className="mono-id">{t.tool}</code>
                                   {t.summary && (
-                                    <span className="tool-acc-sum"> — {t.summary}</span>
+                                    <span className="tool-acc-sum"> · {t.summary}</span>
                                   )}
                                 </div>
                                 {t.duration_ms !== undefined && (
@@ -996,18 +1141,18 @@ export function App() {
                       </div>
                     )}
 
-                    {/* Shimmering Live Thinking Indicator */}
                     {isCurrentlyThinking && thinkingText && (
-                      <div className="thinking-pill" role="status" aria-live="polite">
-                        <span className="thinking-pulse" />
-                        <span className="thinking-shimmer">{thinkingText}</span>
+                      <div className="thinking-row" role="status" aria-live="polite">
+                        {thinkingText}
                       </div>
                     )}
 
                     {m.text && (
                       <div className={`msg-bubble ${m.errorCode ? 'danger-box' : ''}`}>
                         {m.errorCode && (
-                          <span className="err-badge">{m.errorCode.replaceAll('_', ' ')}</span>
+                          <span className="exception-badge danger">
+                            {m.errorCode.replaceAll('_', ' ')}
+                          </span>
                         )}
                         <p>{m.text}</p>
                       </div>
@@ -1020,8 +1165,8 @@ export function App() {
                             {((c.data.restaurants as Array<Record<string, unknown>>) ?? [])
                               .length === 0 ? (
                               <div className="empty-result-card">
-                                No open restaurants matched those filters right now. Try relaxing
-                                your price or delivery time.
+                                No open restaurants matched those filters. Try widening the price
+                                or ETA.
                               </div>
                             ) : (
                               <div className="rest-cards-grid">
@@ -1042,47 +1187,37 @@ export function App() {
                                         <div className="rest-card-top">
                                           <div className="rest-head-row">
                                             <h3 className="rest-name">{restName}</h3>
-                                            <span className="rating-pill num">
-                                              ★ {String(r.rating)}
+                                            <span className="rating-text num">
+                                              {String(r.rating)}
                                             </span>
                                           </div>
                                           <div className="rest-cuisine">{String(r.cuisine)}</div>
                                           <div className="rest-meta-row num">
-                                            <span>⚡ {String(r.eta_minutes)} mins</span>
-                                            <span>•</span>
+                                            <span>{String(r.eta_minutes)} mins</span>
+                                            <span>·</span>
                                             <span>From ₹{String(r.min_price)}</span>
                                           </div>
 
-                                          {hiddenCount > 0 ? (
+                                          {hiddenCount > 0 && (
                                             <div className="policy-filter-wrap">
                                               <button
                                                 type="button"
-                                                className="policy-filter-badge"
-                                                title={`Twiggy's deterministic Policy Engine hid ${hiddenCount} dishes at ${restName} that conflicted with your ${policyFilterLabel} guardrails before showing results.`}
+                                                className="policy-filter-link"
+                                                title={`${hiddenCount} dishes hidden for ${policyFilterLabel}`}
                                                 onClick={() =>
                                                   setOpenPolicyTooltipId((prev) =>
                                                     prev === tooltipKey ? null : tooltipKey,
                                                   )
                                                 }
                                               >
-                                                <span>🛡</span>
-                                                <span>
-                                                  {hiddenCount} dishes filtered for{' '}
-                                                  {policyFilterLabel}
-                                                </span>
+                                                {hiddenCount} dishes filtered ({policyFilterLabel})
                                               </button>
                                               {openPolicyTooltipId === tooltipKey && (
                                                 <div className="policy-tooltip">
-                                                  {hiddenCount} unsafe dishes were excluded in code
-                                                  below the LLM to enforce your{' '}
-                                                  <strong>{policyFilterLabel}</strong> profile.
+                                                  Filtered below the LLM to match your{' '}
+                                                  {policyFilterLabel} profile.
                                                 </div>
                                               )}
-                                            </div>
-                                          ) : (
-                                            <div className="policy-filter-badge clean">
-                                              <span>✓</span>
-                                              <span>100% {policyFilterLabel} menu</span>
                                             </div>
                                           )}
                                         </div>
@@ -1096,10 +1231,10 @@ export function App() {
                                           }
                                         >
                                           {isLoadingThis
-                                            ? 'Loading Menu…'
+                                            ? 'Loading...'
                                             : isViewing
-                                              ? 'Viewing Menu ✓'
-                                              : 'View Menu →'}
+                                              ? 'Viewing menu'
+                                              : 'View menu'}
                                         </button>
                                       </div>
                                     );
@@ -1114,35 +1249,23 @@ export function App() {
                           <div className="menu-card">
                             <div className="menu-card-head">
                               <div>
-                                <div className="menu-title-row">
-                                  <h3>
-                                    {String(
-                                      (c.data.restaurant as { name?: string })?.name ??
-                                        'Restaurant Menu',
-                                    )}
-                                  </h3>
-                                  <span className="safety-pill sm">
-                                    ✓ {policyFilterLabel} Verified
-                                  </span>
-                                </div>
+                                <h3>
+                                  {String(
+                                    (c.data.restaurant as { name?: string })?.name ?? 'Menu',
+                                  )}
+                                </h3>
                                 <div className="menu-sub num">
                                   {String(
-                                    (c.data.restaurant as { cuisine?: string })?.cuisine ??
-                                      'Freshly prepared',
+                                    (c.data.restaurant as { cuisine?: string })?.cuisine ?? '',
                                   )}
                                   {(c.data.restaurant as { eta_minutes?: number })?.eta_minutes
-                                    ? ` · ${String((c.data.restaurant as { eta_minutes?: number }).eta_minutes)} mins delivery`
+                                    ? ` · ${String((c.data.restaurant as { eta_minutes?: number }).eta_minutes)} mins`
+                                    : ''}
+                                  {Number(c.data.hidden_by_profile ?? 0) > 0
+                                    ? ` · ${Number(c.data.hidden_by_profile)} filtered`
                                     : ''}
                                 </div>
                               </div>
-                              {Number(c.data.hidden_by_profile ?? 0) > 0 && (
-                                <span
-                                  className="filtered-count-pill num"
-                                  title="Unsafe dishes filtered server-side by Policy Engine"
-                                >
-                                  {Number(c.data.hidden_by_profile)} filtered by policy
-                                </span>
-                              )}
                             </div>
 
                             <div className="dish-list">
@@ -1162,14 +1285,14 @@ export function App() {
                                             jain={Boolean(d.jain_friendly)}
                                           />
                                           <h4 className="dish-name">{dishName}</h4>
-                                          <span className={`spice-pill ${spice.cls}`}>
+                                          <span className={`spice-label ${spice.cls}`}>
                                             {spice.text}
                                           </span>
                                         </div>
                                         <div className="dish-meta num">
                                           <span className="dish-price">₹{String(d.price)}</span>
-                                          <span>•</span>
-                                          <span>{String(d.prep_minutes)} mins prep</span>
+                                          <span>·</span>
+                                          <span>{String(d.prep_minutes)} min prep</span>
                                         </div>
                                       </div>
 
@@ -1180,7 +1303,7 @@ export function App() {
                                             className="blinkit-add-btn"
                                             onClick={() => void handleQuickAdd(dishId, dishName)}
                                           >
-                                            ADD <span className="plus-sign">+</span>
+                                            Add
                                           </button>
                                         ) : (
                                           <div className="blinkit-stepper">
@@ -1217,36 +1340,41 @@ export function App() {
                           >
                             <div className="pg-head">
                               <div>
-                                <span className="pg-eyebrow">
+                                <h4>
                                   {Boolean(c.data.requires_high_value_ack)
-                                    ? 'HIGH-VALUE ORDER (> ₹2,000) · DOUBLE CONFIRMATION'
-                                    : 'ORDER PREVIEW · READY TO PLACE'}
+                                    ? 'High-value order confirmation'
+                                    : 'Order preview'}
+                                </h4>
+                                <span className="pg-meta">
+                                  <code className="mono-id">
+                                    {String(c.data.confirmation_id ?? '').slice(0, 12)}
+                                  </code>
+                                  {' · 5 min TTL'}
                                 </span>
-                                <h4>Confirm Your Delivery Order</h4>
                               </div>
-                              <code className="cnf-chip">
-                                {String(c.data.confirmation_id ?? '').slice(0, 12)}…
-                              </code>
+                              {Boolean(c.data.requires_high_value_ack) && (
+                                <span className="exception-badge amber">Over ₹2,000</span>
+                              )}
                             </div>
                             <div className="pg-breakdown num">
                               <div>
-                                <span>Item Subtotal</span>
+                                <span>Subtotal</span>
                                 <span>₹{String(c.data.subtotal)}</span>
                               </div>
                               <div>
-                                <span>Delivery Partner Fee</span>
+                                <span>Delivery fee</span>
                                 <span>
                                   {Number(c.data.delivery_fee) === 0
-                                    ? 'FREE'
+                                    ? 'Free'
                                     : `₹${String(c.data.delivery_fee)}`}
                                 </span>
                               </div>
                               <div>
-                                <span>GST &amp; Taxes</span>
+                                <span>GST</span>
                                 <span>₹{String(c.data.taxes)}</span>
                               </div>
                               <div className="pg-total">
-                                <span>Total Payable</span>
+                                <span>Total payable</span>
                                 <span>₹{String(c.data.total_payable)}</span>
                               </div>
                             </div>
@@ -1259,16 +1387,16 @@ export function App() {
                             <div className="pg-actions">
                               <button
                                 type="button"
-                                className="btn-primary"
+                                className="btn-primary sm"
                                 onClick={() => void sendMessage('yes')}
                               >
                                 {genieState === 'HIGH_VALUE_ACK'
-                                  ? 'Confirm High-Value Order & Place'
-                                  : `Yes, Place Order · ₹${String(c.data.total_payable)}`}
+                                  ? 'Confirm and place order'
+                                  : 'Yes, place order'}
                               </button>
                               <button
                                 type="button"
-                                className="btn-secondary"
+                                className="btn-secondary sm"
                                 onClick={() => void sendMessage('cancel')}
                               >
                                 Cancel
@@ -1281,18 +1409,34 @@ export function App() {
                           <div className="order-receipt-card">
                             <div className="menu-card-head">
                               <div>
-                                <h3>Order Confirmed 🎉</h3>
+                                <h3>
+                                  {String((c.data.order as Record<string, unknown>).state) ===
+                                  'CANCELLED'
+                                    ? 'Order cancelled'
+                                    : 'Order placed'}
+                                </h3>
                                 <div className="menu-sub num">
-                                  Total Paid ₹
-                                  {String(
-                                    (c.data.order as Record<string, unknown>).total_payable,
-                                  )}{' '}
-                                  · Live status:{' '}
-                                  <strong>
-                                    {String((c.data.order as Record<string, unknown>).state)}
-                                  </strong>
+                                  <code className="mono-id">
+                                    {String((c.data.order as Record<string, unknown>).id).slice(
+                                      0,
+                                      12,
+                                    )}
+                                  </code>
+                                  {' · '}₹
+                                  {String((c.data.order as Record<string, unknown>).total_payable)}
                                 </div>
                               </div>
+                              <button
+                                type="button"
+                                className="btn-secondary sm"
+                                onClick={() =>
+                                  navigate(
+                                    `/orders/${encodeURIComponent(String((c.data.order as Record<string, unknown>).id))}`,
+                                  )
+                                }
+                              >
+                                Track order
+                              </button>
                             </div>
                             <div className="order-stepper-pad">
                               <OrderStepper
@@ -1341,37 +1485,26 @@ export function App() {
                 <input
                   value={input}
                   onChange={(e) => setInput(e.target.value)}
-                  placeholder="Ask Genie in English or Hinglish… (e.g. teekha veg bina moongphali)"
+                  placeholder="Order in English or Hinglish"
                   aria-label="Message Twiggy Genie"
                 />
                 {sending ? (
-                  <button
-                    type="button"
-                    className="btn-stop"
-                    onClick={stopGenerating}
-                  >
-                    ■ Stop
+                  <button type="button" className="btn-stop" onClick={stopGenerating}>
+                    Stop
                   </button>
                 ) : (
                   <button
                     type="submit"
-                    className="btn-primary sm"
+                    className={cart.items.length > 0 ? 'btn-secondary sm' : 'btn-primary sm'}
                     disabled={!input.trim()}
                   >
-                    Send →
+                    Send
                   </button>
                 )}
-              </div>
-              <div className="composer-foot">
-                <span>Deterministic diet &amp; allergen guardrails enforced below the LLM</span>
-                <span className="hide-xs">
-                  State: <strong>{genieState}</strong>
-                </span>
               </div>
             </form>
           </main>
 
-          {/* Right Docked Pane: Thermal Live Cart */}
           <aside
             className={`cart-rail ${mobileCartOpen ? 'mobile-open' : ''}`}
             data-tour="cart"
@@ -1379,15 +1512,17 @@ export function App() {
             <div className="cart-receipt">
               <div className="cart-head">
                 <div>
-                  <span className="cart-eyebrow">LIVE THERMAL CART</span>
                   <h3 className="cart-rest-name">
-                    {cart.restaurant_name ?? 'Your Cart is Empty'}
+                    {cart.restaurant_name ?? 'Cart'}
                   </h3>
+                  {activeConfirmationId && (
+                    <code className="mono-id">{activeConfirmationId.slice(0, 12)}</code>
+                  )}
                 </div>
                 {cart.items.length > 0 && (
                   <button
                     type="button"
-                    className="cart-clear-btn"
+                    className="text-action-btn danger"
                     onClick={() => void handleClear()}
                   >
                     Clear
@@ -1395,26 +1530,19 @@ export function App() {
                 )}
               </div>
 
-              {(user.allergens.length > 0 || cart.exclusions.length > 0) && (
+              {cart.exclusions.length > 0 && (
                 <div className="cart-excl-bar">
-                  {[...new Set([...user.allergens, ...cart.exclusions])].map((ex) => (
-                    <span key={ex} className="safety-pill sm">
-                      ✓ {ex.charAt(0).toUpperCase() + ex.slice(1)}-Free
+                  {cart.exclusions.map((ex) => (
+                    <span key={ex} className="exception-badge veg">
+                      No {ex}
                     </span>
                   ))}
-                  {activeConfirmationId && (
-                    <span className="cnf-chip">{activeConfirmationId.slice(0, 10)}…</span>
-                  )}
                 </div>
               )}
 
               {cart.items.length === 0 ? (
                 <div className="cart-empty">
-                  <div className="cart-empty-icon">🛍</div>
-                  <p>
-                    Tap <strong>View Menu</strong> on any restaurant card or ask Genie to build a
-                    safe meal for you.
-                  </p>
+                  <p>Select View menu on a restaurant to add items.</p>
                 </div>
               ) : (
                 <>
@@ -1423,7 +1551,7 @@ export function App() {
                       <div key={item.dish_id} className="cart-line-row">
                         <div className="cart-line-info">
                           <strong>{item.name}</strong>
-                          <span className="num">₹{item.unit_price} each</span>
+                          <span className="num">₹{item.unit_price}</span>
                         </div>
                         <div className="blinkit-stepper sm">
                           <button
@@ -1449,21 +1577,21 @@ export function App() {
 
                   <div className="cart-totals num">
                     <div>
-                      <span>Item Subtotal</span>
+                      <span>Subtotal</span>
                       <span>₹{cart.subtotal}</span>
                     </div>
                     <div>
-                      <span>Delivery {cart.subtotal >= 500 ? '(Free ≥ ₹500)' : ''}</span>
+                      <span>Delivery {cart.subtotal >= 500 ? '(free at ₹500)' : ''}</span>
                       <span className={deliveryFee === 0 ? 'free-txt' : ''}>
-                        {deliveryFee === 0 ? 'FREE' : `₹${deliveryFee}`}
+                        {deliveryFee === 0 ? 'Free' : `₹${deliveryFee}`}
                       </span>
                     </div>
                     <div>
-                      <span>GST &amp; Charges (5%)</span>
+                      <span>GST (5%)</span>
                       <span>₹{taxes}</span>
                     </div>
                     <div className="grand">
-                      <span>To Pay</span>
+                      <span>Total</span>
                       <span>₹{estTotal}</span>
                     </div>
                   </div>
@@ -1471,10 +1599,10 @@ export function App() {
                   <div className="budget-meter">
                     <div className="budget-meter-labels num">
                       <span>
-                        ₹{estTotal} / ₹{budgetCap} budget
+                        ₹{estTotal} of ₹{budgetCap} budget
                       </span>
-                      <span className={overBudget ? 'danger-txt' : 'veg-txt'}>
-                        {overBudget ? `₹${estTotal - budgetCap} over` : `${budgetPct}% used`}
+                      <span className={overBudget ? 'danger-txt' : 'meta-muted'}>
+                        {overBudget ? `₹${estTotal - budgetCap} over` : `${budgetPct}%`}
                       </span>
                     </div>
                     <div className="budget-track">
@@ -1487,7 +1615,7 @@ export function App() {
 
                   {highValue && (
                     <div className="pg-warn">
-                      Order exceeds ₹2,000 — double confirmation will be requested.
+                      Orders over ₹2,000 require a second confirmation.
                     </div>
                   )}
 
@@ -1500,14 +1628,13 @@ export function App() {
                       void sendMessage('preview my order');
                     }}
                   >
-                    Preview Order &amp; Confirm · ₹{estTotal}
+                    Preview order
                   </button>
                 </>
               )}
             </div>
           </aside>
 
-          {/* Mobile Persistent Bottom Cart Bar */}
           <div className="mobile-cart-bar">
             <button
               type="button"
@@ -1516,10 +1643,9 @@ export function App() {
             >
               <span>
                 {cart.item_count} item{cart.item_count === 1 ? '' : 's'}
-                {activeOrder ? ` · ${activeOrder.state}` : ''}
               </span>
               <span className="num">
-                ₹{estTotal} · {mobileCartOpen ? 'Hide Cart ▾' : 'View Cart ▴'}
+                ₹{estTotal} · {mobileCartOpen ? 'Hide' : 'Cart'}
               </span>
             </button>
           </div>
@@ -1533,23 +1659,35 @@ export function App() {
         token={token}
         sessionMode={!user ? 'none' : user.is_eval ? 'guest' : 'user'}
         onClearTraces={() => setAllTraces([])}
-        onClose={() => setMcpDrawerOpen(false)}
+        onClose={() => {
+          setMcpDrawerOpen(false);
+          if (window.location.pathname === '/mcp-setup') navigate(user ? '/genie' : '/', true);
+        }}
       />
 
       <ProfileDrawer
         open={profileOpen}
         user={user}
         onSave={handleSaveProfile}
-        onClose={() => setProfileOpen(false)}
+        onClose={() => {
+          setProfileOpen(false);
+          if (window.location.pathname === '/profile') navigate('/genie', true);
+        }}
       />
 
       <AuthModal
         open={authOpen}
+        initialMode={authMode}
         onSuccess={(tok, u) => void initSession(tok, u)}
         onContinueGuest={() => void launchSandbox()}
         launchingGuest={launching}
         isAlreadyGuest={Boolean(user?.is_eval)}
-        onClose={() => setAuthOpen(false)}
+        onClose={() => {
+          setAuthOpen(false);
+          if (window.location.pathname === '/login' || window.location.pathname === '/signup') {
+            navigate(user ? '/genie' : '/', true);
+          }
+        }}
       />
 
       <ExitConfirmModal

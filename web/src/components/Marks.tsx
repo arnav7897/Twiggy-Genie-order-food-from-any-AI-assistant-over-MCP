@@ -45,7 +45,7 @@ const STEPS: Array<{ key: OrderRecord['state']; label: string }> = [
   { key: 'PLACED', label: 'Placed' },
   { key: 'ACCEPTED', label: 'Accepted' },
   { key: 'PREPARING', label: 'Preparing' },
-  { key: 'OUT_FOR_DELIVERY', label: 'On the way' },
+  { key: 'OUT_FOR_DELIVERY', label: 'Out for delivery' },
   { key: 'DELIVERED', label: 'Delivered' },
 ];
 
@@ -53,7 +53,7 @@ export function OrderStepper({ state }: { state: OrderRecord['state'] }) {
   if (state === 'CANCELLED') {
     return (
       <div className="stepper-cancelled" role="status">
-        Order Cancelled · Refund / Lock Released
+        Order cancelled
       </div>
     );
   }
@@ -67,7 +67,7 @@ export function OrderStepper({ state }: { state: OrderRecord['state'] }) {
         const cls = i < activeIdx ? 'done' : i === activeIdx ? 'active' : 'pending';
         return (
           <li key={step.key} className={`step-node ${cls}`}>
-            <span className="step-dot">{i < activeIdx ? '✓' : i + 1}</span>
+            <span className="step-node-dot" aria-hidden="true" />
             <span className="step-lbl">{step.label}</span>
           </li>
         );

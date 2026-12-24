@@ -244,6 +244,25 @@ export async function fetchOrders(token: string): Promise<OrderRecord[]> {
   return data.orders ?? [];
 }
 
+export async function fetchOrderById(token: string, orderId: string): Promise<OrderRecord> {
+  const res = await fetch(`${API_BASE}/api/orders/${encodeURIComponent(orderId)}`, {
+    headers: authHeaders(token),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data?.error?.message ?? 'Could not load order');
+  return data.order as OrderRecord;
+}
+
+export async function cancelOrderApi(token: string, orderId: string): Promise<OrderRecord> {
+  const res = await fetch(`${API_BASE}/api/orders/${encodeURIComponent(orderId)}/cancel`, {
+    method: 'POST',
+    headers: authHeaders(token),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data?.error?.message ?? 'Could not cancel order');
+  return data.order as OrderRecord;
+}
+
 export async function resetChatSession(token: string): Promise<void> {
   await fetch(`${API_BASE}/api/chat/session`, {
     method: 'DELETE',

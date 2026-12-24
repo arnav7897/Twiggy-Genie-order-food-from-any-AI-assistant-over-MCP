@@ -10,27 +10,27 @@ export interface TourStep {
 export const WALKTHROUGH_STEPS: TourStep[] = [
   {
     target: 'guardrails',
-    shortTitle: 'Diet & Allergen Guardrails',
-    title: 'Deterministic Diet & Allergen Guardrails',
-    body: 'Your Veg, Jain, Egg, and Hinglish allergen filters (like moongphali or jhinga) run in code below the LLM—unsafe dishes are hidden before Genie ever sees them.',
+    shortTitle: 'Guardrails',
+    title: 'Diet and allergen guardrails',
+    body: 'Your diet and Hinglish allergen filters run in code below the LLM. Unsafe dishes are removed before Genie responds.',
   },
   {
     target: 'chat',
-    shortTitle: 'Order Naturally in English or Hinglish',
-    title: 'Order Naturally with Live Streaming',
-    body: 'Chat in English or Hinglish ("teekha veg bina moongphali"), browse scannable restaurant cards, or tap View Menu for instant dish steppers.',
+    shortTitle: 'Chat',
+    title: 'Order in English or Hinglish',
+    body: 'Search by cuisine, spice, or budget, then select View Menu on a restaurant card to add dishes directly.',
   },
   {
     target: 'cart',
-    shortTitle: 'Live Cart & Thermal Checkout',
-    title: 'Live Cart & Atomic Confirmation Gate',
-    body: 'Add dishes with Blinkit-style ADD / − 1 + steppers. Genie can never place an order behind your back—every checkout issues a single-use cnf_* confirmation ticket.',
+    shortTitle: 'Cart and confirmation',
+    title: 'Live cart and confirmation gate',
+    body: 'Every checkout requires an explicit preview confirmation. Orders over ₹2,000 ask for a second confirmation.',
   },
   {
     target: 'mcp-trace',
-    shortTitle: 'Optional MCP Trace Inspector',
-    title: 'MCP Trace Inspector (Collapsed by Default)',
-    body: 'Curious what ran under the hood? Toggle MCP Trace anytime to inspect live tool latencies, hidden-by-policy counts, and copy your /mcp client config.',
+    shortTitle: 'MCP trace',
+    title: 'MCP trace inspector',
+    body: 'Open the trace drawer anytime to inspect tool names, arguments, latency, and policy-filtered counts.',
   },
 ];
 
@@ -70,10 +70,10 @@ export function WalkthroughOverlay({
         return;
       }
       setSpotRect({
-        top: Math.max(4, r.top - 6),
-        left: Math.max(4, r.left - 6),
-        width: r.width + 12,
-        height: r.height + 12,
+        top: Math.max(4, r.top - 4),
+        left: Math.max(4, r.left - 4),
+        width: r.width + 8,
+        height: r.height + 8,
       });
     }
 
@@ -98,7 +98,7 @@ export function WalkthroughOverlay({
   if (!open) return null;
 
   return (
-    <div className="tour-layer" role="dialog" aria-modal="true" aria-label="Workspace Walkthrough">
+    <div className="tour-layer" role="dialog" aria-modal="true" aria-label="Workspace tour">
       <div className="tour-backdrop" onClick={onClose} />
 
       {spotRect && (
@@ -115,8 +115,8 @@ export function WalkthroughOverlay({
 
       <div className={`tour-card target-${step.target}`}>
         <div className="tour-top-row">
-          <span className="tour-step-badge">
-            Step {stepIndex + 1} of {WALKTHROUGH_STEPS.length}
+          <span className="tour-step-count num">
+            {stepIndex + 1} of {WALKTHROUGH_STEPS.length}
           </span>
           <div className="tour-dots" aria-hidden="true">
             {WALKTHROUGH_STEPS.map((s, idx) => (
@@ -139,15 +139,14 @@ export function WalkthroughOverlay({
               className={`tour-milestone ${idx === stepIndex ? 'active' : ''}`}
               onClick={() => onStepChange(idx)}
             >
-              <span className="tour-ms-num">{idx < stepIndex ? '✓' : idx + 1}</span>
-              <span className="tour-ms-lbl">{m.shortTitle}</span>
+              {m.shortTitle}
             </button>
           ))}
         </div>
 
         <div className="tour-footer">
           <button type="button" className="tour-skip-btn" onClick={onClose}>
-            Skip Tour
+            Skip
           </button>
           <div className="tour-nav-btns">
             <button
@@ -169,7 +168,7 @@ export function WalkthroughOverlay({
                 }
               }}
             >
-              {isLast ? 'Done' : 'Next →'}
+              {isLast ? 'Done' : 'Next'}
             </button>
           </div>
         </div>
