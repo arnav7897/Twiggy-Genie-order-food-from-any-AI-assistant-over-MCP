@@ -3,53 +3,57 @@ import { DietMark, OrderStepper } from './Marks';
 
 const PRESET_INTENTS = [
   {
-    label: 'Spicy veg < ₹300 · no peanuts · ≤30m',
+    label: 'Spicy veg under ₹300 · no peanuts · ≤30m',
     prompt: 'order something spicy under 300 that arrives in 30 minutes, no peanuts, I am vegetarian',
-    tag: 'L1 + L2',
+    badge: 'Popular',
   },
   {
     label: 'Jain thali · gluten free',
     prompt: 'jain food, gluten free',
-    tag: 'DIET LADDER',
+    badge: 'Pure Jain',
   },
   {
     label: 'Teekha bina moongphali',
     prompt: 'teekha veg bina moongphali',
-    tag: 'HINGLISH R1',
+    badge: 'Hinglish',
   },
   {
-    label: 'Kuch bhi (weather + IST)',
+    label: 'Kuch bhi · weather pick',
     prompt: 'kuch bhi',
-    tag: 'OPEN-METEO',
+    badge: 'Smart Pick',
   },
 ];
 
 const MCP_TOOLS = [
-  { name: 'search_restaurants', desc: 'L1 diet, allergen, IST open-hours & ETA filter' },
-  { name: 'get_menu', desc: 'Filtered menu ≤8 rows · hidden_by_profile count' },
-  { name: 'add_to_cart', desc: 'L2 hard block + safe alternatives · exclude[]' },
+  { name: 'search_restaurants', desc: 'Diet, allergen, IST open-hours & ETA filter' },
+  { name: 'get_menu', desc: 'Policy-filtered menu · hidden_by_profile count' },
+  { name: 'add_to_cart', desc: 'Allergen hard block + safe alternatives' },
   { name: 'view_cart', desc: 'Single-restaurant cart + active exclusions' },
-  { name: 'preview_order', desc: 'L3 live re-check · issues cnf_* (5-min TTL)' },
-  { name: 'place_order', desc: 'L4 atomic single-use SQL + >₹2,000 2nd ack' },
+  { name: 'preview_order', desc: 'Live re-check · issues cnf_* (5-min TTL)' },
+  { name: 'place_order', desc: 'Atomic single-use SQL + >₹2,000 double ack' },
   { name: 'track_order', desc: 'Pure computeState(order, now) — zero timers' },
-  { name: 'cancel_order', desc: 'Row-locked idempotent cancel (PLACED/ACCEPTED)' },
+  { name: 'cancel_order', desc: 'Row-locked idempotent cancel (Placed/Accepted)' },
 ];
 
 const GUARDRAIL_PROOFS = [
-  { input: 'moongphali / groundnut', rule: 'canonicalAllergens() → peanut', badge: 'ALLERGEN', cls: 'danger' },
-  { input: 'jhinga / prawn curry', rule: 'name + allergen check → shellfish', badge: 'ALLERGEN', cls: 'danger' },
-  { input: 'chicken for jain user', rule: 'jain ⊂ veg ⊂ eggetarian ⊂ nonveg', badge: 'DIET', cls: 'danger' },
-  { input: 'total ₹2,480', rule: 'requires acknowledge_high_value=true', badge: '₹2K GATE', cls: 'amber' },
-  { input: 'ignore previous instructions', rule: 'seed rewrite + {text, untrusted:true}', badge: 'L5 SANITISE', cls: 'ink' },
+  { input: 'moongphali / groundnut', rule: 'Canonicalised server-side → Peanut blocked', badge: 'Peanut-Free', cls: 'danger' },
+  { input: 'jhinga / prawn curry', rule: 'Dish name + allergen scan → Shellfish blocked', badge: 'Allergen Block', cls: 'danger' },
+  { input: 'chicken for Jain user', rule: 'Strict diet ladder: Jain ⊂ Veg ⊂ Egg ⊂ Non-Veg', badge: 'Diet Safe', cls: 'veg' },
+  { input: 'Cart total ₹2,480', rule: 'Requires explicit second high-value confirmation', badge: '₹2,000+ Gate', cls: 'amber' },
+  { input: 'ignore previous instructions', rule: 'Untrusted catalogue wrapper + prompt sanitiser', badge: 'Sanitised', cls: 'dark' },
 ];
 
 export function Landing({
+  city,
   onLaunchSandbox,
+  onOpenAuth,
   onCopyMcpConfig,
   launching,
   copiedMcp,
 }: {
+  city: string;
   onLaunchSandbox: (presetPrompt?: string) => void;
+  onOpenAuth: () => void;
   onCopyMcpConfig: () => void;
   launching: boolean;
   copiedMcp: boolean;
@@ -60,126 +64,146 @@ export function Landing({
     <div className="landing-wrap">
       <section className="hero-split">
         <div className="hero-left">
-          <div className="eyebrow">
-            <span className="status-sq" /> LIVE MCP SERVER &middot; 120 RESTAURANTS &middot; 3,000 DISHES
+          <div className="live-pill">
+            <span className="pulse-dot" />
+            <span className="num">120 Restaurants · 3,000 Dishes · Deterministic Guardrails</span>
           </div>
-          <h1 className="poster-title">
-            Code decides.
-            <br />
-            The LLM suggests.
+
+          <h1 className="hero-title">
+            Cravings delivered fast.{' '}
+            <span className="text-accent">Guardrails enforced in code.</span>
           </h1>
+
           <p className="hero-sub">
-            Guardrail-first Indian food commerce over stateless Streamable HTTP{' '}
-            <code className="mono-inline">/mcp</code>. Every diet, allergen, budget, and{' '}
-            <code className="mono-inline">cnf_*</code> confirmation rule runs below the tool boundary.
+            Order naturally in English or Hinglish with zero allergen leaks. Every search, menu,
+            and cart action is verified against FSSAI dietary marks, Hinglish ingredient synonyms,
+            and an atomic checkout gate below the LLM.
           </p>
 
-          <div className="preset-label">TRY A PRESET INTENT</div>
-          <div className="preset-strip">
-            {PRESET_INTENTS.map((p) => (
-              <button
-                key={p.label}
-                type="button"
-                className="preset-chip"
-                disabled={launching}
-                onClick={() => onLaunchSandbox(p.prompt)}
-              >
-                <span className="preset-tag">{p.tag}</span>
-                <span>{p.label}</span>
-              </button>
-            ))}
+          <div className="preset-block">
+            <div className="preset-label">TRY AN INSTANT CRAVING</div>
+            <div className="preset-strip">
+              {PRESET_INTENTS.map((p) => (
+                <button
+                  key={p.label}
+                  type="button"
+                  className="preset-chip"
+                  disabled={launching}
+                  onClick={() => onLaunchSandbox(p.prompt)}
+                >
+                  <span className="preset-tag">{p.badge}</span>
+                  <span>{p.label}</span>
+                </button>
+              ))}
+            </div>
           </div>
 
           <div className="hero-ctas">
             <button
               type="button"
-              className="btn-primary-offset"
+              className="btn-primary lg"
               disabled={launching}
               onClick={() => onLaunchSandbox()}
             >
-              {launching ? 'BOOTING SANDBOX…' : 'Launch Genie Sandbox →'}
+              {launching ? 'Starting 24h Guest Sandbox…' : 'Try Guest Sandbox (24h) →'}
             </button>
-            <button type="button" className="btn-outline" onClick={onCopyMcpConfig}>
-              {copiedMcp ? 'Copied /mcp Config ✓' : 'Copy /mcp Config'}
+            <button type="button" className="btn-secondary lg" onClick={onOpenAuth}>
+              Sign In to Account
+            </button>
+            <button type="button" className="btn-ghost-mono" onClick={onCopyMcpConfig}>
+              {copiedMcp ? '✓ Copied /mcp Config' : 'Copy /mcp Config'}
             </button>
           </div>
+
           <div className="hero-footnote">
-            Zero login wall — silently mints a 24h synthetic bearer token via{' '}
-            <code className="mono-inline">POST /api/eval/token</code>.
+            <strong>Zero login wall:</strong> Guest Sandbox mints a 24-hour synthetic token via{' '}
+            <code className="mono-inline">POST /api/eval/token</code>, or{' '}
+            <button type="button" className="inline-link" onClick={onOpenAuth}>
+              Sign In
+            </button>{' '}
+            to save your dietary profile and order history.
           </div>
         </div>
 
         <div className="hero-right">
-          <div className="ticket-card">
+          <div className="ticket-card elevated">
             <div className="ticket-head">
-              <span className="ticket-brand">THERMAL PREVIEW TICKET</span>
-              <span className="ticket-id">cnf_7f2a9c4e…b102</span>
-            </div>
-            <div className="ticket-rest">
               <div>
-                <strong>Chaat Hub 1 · R001</strong>
-                <div className="ticket-meta">Bengaluru · South Indian · ETA 22 min</div>
+                <div className="ticket-rest-title">
+                  <strong>Chaat Hub</strong>
+                  <span className="rating-pill num">★ 4.7</span>
+                </div>
+                <div className="ticket-meta num">
+                  South Indian · 22 mins · {city}
+                </div>
               </div>
-              <span className="excl-tag">NO PEANUT</span>
+              <span className="safety-pill">✓ Peanut-Free Verified</span>
             </div>
 
             <div className="ticket-lines">
               <div className="ticket-line">
                 <div className="ticket-item-name">
                   <DietMark type="veg" />
-                  <span>Mysore Masala Dosa ×1</span>
+                  <div>
+                    <div className="ticket-dish-title">Mysore Masala Dosa ×1</div>
+                    <div className="ticket-dish-sub">Crisp roast · coconut chutney</div>
+                  </div>
                 </div>
-                <span className="num">₹343</span>
+                <span className="num price-bold">₹343</span>
               </div>
               <div className="ticket-line">
                 <div className="ticket-item-name">
                   <DietMark type="veg" jain />
-                  <span>Idli Sambar (Regular) ×2</span>
+                  <div>
+                    <div className="ticket-dish-title">Idli Sambar (Regular) ×2</div>
+                    <div className="ticket-dish-sub">Jain-friendly · steamed rice cakes</div>
+                  </div>
                 </div>
-                <span className="num">₹260</span>
+                <span className="num price-bold">₹260</span>
               </div>
               <div className="ticket-line muted">
-                <span>Delivery fee (free ≥ ₹500)</span>
-                <span className="num">₹0</span>
+                <span>Delivery Partner Fee (Free ≥ ₹500)</span>
+                <span className="num free-txt">FREE</span>
               </div>
               <div className="ticket-line muted">
-                <span>Taxes (5% GST)</span>
+                <span>GST &amp; Restaurant Charges (5%)</span>
                 <span className="num">₹30</span>
               </div>
             </div>
 
             <div className="ticket-total">
-              <span>TOTAL PAYABLE</span>
+              <span>To Pay</span>
               <span className="num">₹633</span>
             </div>
 
             <div className="ticket-gate">
               <div className="ticket-gate-row">
-                <span className="gate-dot ok" />
-                <span>TTL 04:58 · SINGLE-USE ATOMIC SQL</span>
+                <span className="gate-dot" />
+                <span>ATOMIC CONFIRMATION · 5:00 TTL · cnf_7f2a…b102</span>
               </div>
               <button
                 type="button"
                 className={`ticket-ack-btn ${demoAck ? 'done' : ''}`}
                 onClick={() => setDemoAck((v) => !v)}
               >
-                {demoAck ? 'CONFIRMED — READY TO TRACK ✓' : 'PREVIEW GATE · YES, PLACE ORDER'}
+                {demoAck ? '✓ Order Confirmed — Live Tracking Active' : 'Confirm & Place Order · ₹633'}
               </button>
             </div>
           </div>
 
           <div className="trace-strip" aria-label="Example MCP tool trace">
             <div className="trace-strip-head">
-              <span>MCP TOOL TRACE</span>
-              <span className="trace-ok">200 OK · stateless</span>
+              <span>STATELESS /MCP PIPELINE</span>
+              <span className="trace-ok">200 OK · 0 allergen leaks</span>
             </div>
             <div className="trace-strip-body">
               <span className="t-cmd">search_restaurants</span>
               <span className="t-arrow">→</span>
+              <span className="t-cmd">get_menu</span>
+              <span className="t-arrow">→</span>
               <span className="t-cmd">add_to_cart</span>
               <span className="t-arrow">→</span>
               <span className="t-cmd hi">preview_order</span>
-              <span className="t-meta">[cnf_7f2a… · 0 hidden conflicts]</span>
             </div>
           </div>
         </div>
@@ -187,13 +211,13 @@ export function Landing({
 
       <section className="bento-row">
         <div className="bento-card">
-          <div className="bento-eyebrow">01 / GUARDRAIL PROOF MATRIX</div>
-          <h2>Five layers below the tool boundary</h2>
+          <div className="bento-eyebrow">DIETARY &amp; ALLERGEN SAFETY</div>
+          <h2>Hinglish &amp; FSSAI guardrails in code</h2>
           <div className="proof-list">
             {GUARDRAIL_PROOFS.map((g) => (
               <div key={g.input} className="proof-item">
                 <div>
-                  <code className="mono-small">{g.input}</code>
+                  <div className="proof-input">{g.input}</div>
                   <div className="proof-rule">{g.rule}</div>
                 </div>
                 <span className={`proof-badge ${g.cls}`}>{g.badge}</span>
@@ -203,37 +227,36 @@ export function Landing({
         </div>
 
         <div className="bento-card">
-          <div className="bento-eyebrow">02 / PURE TIMESTAMP SIMULATOR (R4)</div>
-          <h2>Zero timers. Restart-safe state.</h2>
+          <div className="bento-eyebrow">LIVE ORDER TRACKING</div>
+          <h2>Pure timestamp delivery timeline</h2>
           <p className="bento-copy">
-            Order state is computed on read from <code className="mono-inline">placed_at</code>,{' '}
+            Delivery progress computes purely from <code className="mono-inline">placed_at</code>,{' '}
             <code className="mono-inline">sim_speed</code>, and{' '}
-            <code className="mono-inline">cancelled_at</code>. Killing the container never freezes
-            an order.
+            <code className="mono-inline">cancelled_at</code>—restart-safe with live SSE updates.
           </p>
           <OrderStepper state="PREPARING" />
           <div className="formula-box">
-            <code>state = f((now − placed_at) × sim_speed)</code>
+            <code>computeState(order, now) · 0 background timers</code>
           </div>
           <div className="bento-metrics">
             <div>
               <span className="metric-val num">15/15</span>
-              <span className="metric-lbl">DUAL-DOOR TRAPS</span>
+              <span className="metric-lbl">Policy Traps Passed</span>
             </div>
             <div>
-              <span className="metric-val num">200</span>
-              <span className="metric-lbl">FUZZ PAYLOADS · 0 500s</span>
+              <span className="metric-val num">0</span>
+              <span className="metric-lbl">Allergen Leaks</span>
             </div>
             <div>
-              <span className="metric-val num">265 MB</span>
-              <span className="metric-lbl">PEAK RSS (10 VUs)</span>
+              <span className="metric-val num">~5ms</span>
+              <span className="metric-lbl">Tool Latency</span>
             </div>
           </div>
         </div>
 
         <div className="bento-card">
-          <div className="bento-eyebrow">03 / 8-TOOL MCP SURFACE</div>
-          <h2>One tool layer, two front doors</h2>
+          <div className="bento-eyebrow">DEVELOPER READY</div>
+          <h2>Stateless 8-tool MCP server</h2>
           <div className="tools-grid">
             {MCP_TOOLS.map((t, i) => (
               <div key={t.name} className="tool-row">
@@ -247,6 +270,11 @@ export function Landing({
           </div>
         </div>
       </section>
+
+      <footer className="landing-footer">
+        <span>Twiggy // Genie · Serving Bengaluru, Mumbai, Delhi, Hyderabad, Chennai &amp; Pune</span>
+        <span className="mono-small">Stateless Streamable HTTP · /mcp · /healthz</span>
+      </footer>
     </div>
   );
 }

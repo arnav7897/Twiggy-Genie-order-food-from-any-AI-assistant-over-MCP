@@ -49,6 +49,22 @@ export interface ToolTraceItem {
   ok?: boolean;
   duration_ms?: number;
   summary?: string;
+  route?: string;
+  timestamp?: string;
+}
+
+export interface MenuResponse {
+  restaurant: {
+    id: string;
+    name: string;
+    city: string;
+    cuisine: string;
+    rating: number;
+    eta_minutes: number;
+  };
+  dishes: Array<Record<string, unknown>>;
+  hidden_by_profile?: number;
+  total_matching?: number;
 }
 
 export interface ChatEvent {
@@ -156,6 +172,20 @@ export async function updateProfileApi(
   return data.user;
 }
 
+export async function fetchRestaurantMenu(
+  token: string,
+  restaurantId: string,
+  limit = 10,
+): Promise<MenuResponse> {
+  const res = await fetch(
+    `${API_BASE}/api/restaurants/${encodeURIComponent(restaurantId)}/menu?limit=${limit}`,
+    { headers: authHeaders(token) },
+  );
+  const data = await res.json();
+  if (!res.ok) throw new Error(data?.error?.message ?? 'Could not load restaurant menu');
+  return data as MenuResponse;
+}
+
 export async function fetchCart(token: string): Promise<CartView> {
   const res = await fetch(`${API_BASE}/api/cart`, { headers: authHeaders(token) });
   const data = (await res.json()) as { cart: CartView };
@@ -225,11 +255,13 @@ export async function streamChat(
   token: string,
   message: string,
   onEvent: (event: ChatEvent) => void,
+  signal?: AbortSignal,
 ): Promise<void> {
   const res = await fetch(`${API_BASE}/api/chat`, {
     method: 'POST',
     headers: authHeaders(token),
     body: JSON.stringify({ message }),
+    signal,
   });
 
   if (!res.ok || !res.body) {

@@ -1,19 +1,48 @@
-import { useState } from 'react';
-import { getMcpEndpoint, loginApi, signupApi, type Diet, type UserProfile } from '../api';
+import { useEffect, useState } from 'react';
+import {
+  getMcpEndpoint,
+  loginApi,
+  signupApi,
+  type Diet,
+  type ToolTraceItem,
+  type UserProfile,
+} from '../api';
 
 const CITIES = ['Bengaluru', 'Mumbai', 'Delhi', 'Hyderabad', 'Chennai', 'Pune'];
 const DIETS: Diet[] = ['veg', 'jain', 'eggetarian', 'nonveg'];
+const COMMON_ALLERGENS = ['peanut', 'dairy', 'gluten', 'shellfish', 'soy', 'nut'];
+
+function formatDietLabel(d: Diet): string {
+  if (d === 'veg') return 'Veg';
+  if (d === 'jain') return 'Jain';
+  if (d === 'eggetarian') return 'Egg';
+  return 'Non-Veg';
+}
 
 export function McpDrawer({
   open,
+  initialTab = 'trace',
+  traces,
   token,
+  sessionMode,
+  onClearTraces,
   onClose,
 }: {
   open: boolean;
+  initialTab?: 'trace' | 'setup';
+  traces: ToolTraceItem[];
   token: string;
+  sessionMode: 'guest' | 'user' | 'none';
+  onClearTraces?: () => void;
   onClose: () => void;
 }) {
+  const [tab, setTab] = useState<'trace' | 'setup'>(initialTab);
   const [copied, setCopied] = useState<string>('');
+
+  useEffect(() => {
+    if (open) setTab(initialTab);
+  }, [open, initialTab]);
+
   if (!open) return null;
 
   const endpoint = getMcpEndpoint();
@@ -62,80 +91,153 @@ export function McpDrawer({
       <aside
         className="drawer dark-drawer"
         role="dialog"
-        aria-label="MCP Client Setup"
+        aria-label="MCP Trace & Client Setup"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="drawer-head dark">
           <div>
-            <div className="eyebrow dark">STATELESS STREAMABLE HTTP</div>
-            <h2>MCP Setup Console</h2>
+            <div className="eyebrow dark">
+              DEVELOPER INSPECTOR ·{' '}
+              {sessionMode === 'guest'
+                ? 'SANDBOX_24H'
+                : sessionMode === 'user'
+                  ? 'AUTHENTICATED'
+                  : 'STATELESS'}
+            </div>
+            <h2>MCP Trace &amp; Setup</h2>
           </div>
           <button type="button" className="icon-close dark" onClick={onClose} aria-label="Close">
             ×
           </button>
         </div>
 
+        <div className="dark-tabs">
+          <button
+            type="button"
+            className={`dark-tab ${tab === 'trace' ? 'active' : ''}`}
+            onClick={() => setTab('trace')}
+          >
+            Live Tool Trace ({traces.length})
+          </button>
+          <button
+            type="button"
+            className={`dark-tab ${tab === 'setup' ? 'active' : ''}`}
+            onClick={() => setTab('setup')}
+          >
+            Client Setup (/mcp)
+          </button>
+        </div>
+
         <div className="drawer-body dark">
-          <div className="mcp-kv">
-            <span className="mcp-label">ENDPOINT</span>
-            <div className="mcp-copy-row">
-              <code>{endpoint}</code>
-              <button
-                type="button"
-                className="btn-mini-yellow"
-                onClick={() => void copyText('url', endpoint)}
-              >
-                {copied === 'url' ? 'COPIED' : 'COPY'}
-              </button>
-            </div>
-          </div>
+          {tab === 'trace' ? (
+            <>
+              <div className="mcp-row-between">
+                <span className="mcp-label">IN-MEMORY &amp; REST GUARDRAIL CALLS</span>
+                {traces.length > 0 && onClearTraces && (
+                  <button type="button" className="btn-mini-outline" onClick={onClearTraces}>
+                    Clear Log
+                  </button>
+                )}
+              </div>
 
-          <div className="mcp-kv">
-            <span className="mcp-label">AUTHORIZATION HEADER</span>
-            <div className="mcp-copy-row">
-              <code className="truncate">Bearer {displayToken}</code>
-              <button
-                type="button"
-                className="btn-mini-yellow"
-                onClick={() => void copyText('auth', `Bearer ${displayToken}`)}
-              >
-                {copied === 'auth' ? 'COPIED' : 'COPY'}
-              </button>
-            </div>
-          </div>
+              {traces.length === 0 ? (
+                <div className="trace-empty-box">
+                  No tool calls recorded yet.
+                  <br />
+                  Ask Genie for restaurants, click <strong>View Menu</strong>, or add a dish to
+                  inspect live tool arguments, policy filtering counts, and execution latency here.
+                </div>
+              ) : (
+                <div className="trace-list-dark">
+                  {traces.map((t, i) => (
+                    <div
+                      key={i}
+                      className={`trace-entry ${t.ok === false ? 'err' : t.ok ? 'ok' : 'run'}`}
+                    >
+                      <div className="trace-entry-top">
+                        <span className="trace-entry-tool">
+                          {i + 1}. {t.tool}
+                        </span>
+                        <div className="trace-entry-badges">
+                          {t.route && <span className="trace-route-tag">{t.route}</span>}
+                          {t.duration_ms !== undefined && (
+                            <span className="trace-entry-ms num">{t.duration_ms}ms</span>
+                          )}
+                        </div>
+                      </div>
+                      {t.summary && <div className="trace-entry-sum">{t.summary}</div>}
+                      {t.args && Object.keys(t.args).length > 0 && (
+                        <pre className="trace-args">{JSON.stringify(t.args)}</pre>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              <div className="mcp-kv">
+                <span className="mcp-label">STREAMABLE HTTP ENDPOINT</span>
+                <div className="mcp-copy-row">
+                  <code>{endpoint}</code>
+                  <button
+                    type="button"
+                    className="btn-mini-accent"
+                    onClick={() => void copyText('url', endpoint)}
+                  >
+                    {copied === 'url' ? 'COPIED' : 'COPY'}
+                  </button>
+                </div>
+              </div>
 
-          <div className="mcp-kv">
-            <div className="mcp-row-between">
-              <span className="mcp-label">CURSOR / MCP INSPECTOR JSON</span>
-              <button
-                type="button"
-                className="btn-mini-outline"
-                onClick={() => void copyText('cursor', cursorJson)}
-              >
-                {copied === 'cursor' ? 'COPIED ✓' : 'COPY JSON'}
-              </button>
-            </div>
-            <pre className="code-block">{cursorJson}</pre>
-          </div>
+              <div className="mcp-kv">
+                <span className="mcp-label">AUTHORIZATION HEADER</span>
+                <div className="mcp-copy-row">
+                  <code className="truncate">Bearer {displayToken}</code>
+                  <button
+                    type="button"
+                    className="btn-mini-accent"
+                    onClick={() => void copyText('auth', `Bearer ${displayToken}`)}
+                  >
+                    {copied === 'auth' ? 'COPIED' : 'COPY'}
+                  </button>
+                </div>
+              </div>
 
-          <div className="mcp-kv">
-            <div className="mcp-row-between">
-              <span className="mcp-label">CLAUDE DESKTOP (MCP-REMOTE)</span>
-              <button
-                type="button"
-                className="btn-mini-outline"
-                onClick={() => void copyText('claude', claudeJson)}
-              >
-                {copied === 'claude' ? 'COPIED ✓' : 'COPY JSON'}
-              </button>
-            </div>
-            <pre className="code-block">{claudeJson}</pre>
-          </div>
+              <div className="mcp-kv">
+                <div className="mcp-row-between">
+                  <span className="mcp-label">CURSOR / MCP INSPECTOR JSON</span>
+                  <button
+                    type="button"
+                    className="btn-mini-outline"
+                    onClick={() => void copyText('cursor', cursorJson)}
+                  >
+                    {copied === 'cursor' ? 'COPIED ✓' : 'COPY JSON'}
+                  </button>
+                </div>
+                <pre className="code-block">{cursorJson}</pre>
+              </div>
 
-          <div className="mcp-note">
-            Every external client hits the exact same 8 tools and Policy Engine as Genie.
-            Allergen synonyms (e.g. <code>moongphali</code>) are canonicalised server-side.
-          </div>
+              <div className="mcp-kv">
+                <div className="mcp-row-between">
+                  <span className="mcp-label">CLAUDE DESKTOP (MCP-REMOTE)</span>
+                  <button
+                    type="button"
+                    className="btn-mini-outline"
+                    onClick={() => void copyText('claude', claudeJson)}
+                  >
+                    {copied === 'claude' ? 'COPIED ✓' : 'COPY JSON'}
+                  </button>
+                </div>
+                <pre className="code-block">{claudeJson}</pre>
+              </div>
+
+              <div className="mcp-note">
+                External MCP clients hit the exact same 8 tools and deterministic Policy Engine as
+                Genie. Hinglish synonyms like <code>moongphali</code> are canonicalised server-side.
+              </div>
+            </>
+          )}
         </div>
       </aside>
     </div>
@@ -159,7 +261,25 @@ export function ProfileDrawer({
   const [budget, setBudget] = useState(user?.budget ? String(user.budget) : '');
   const [saving, setSaving] = useState(false);
 
+  useEffect(() => {
+    if (open && user) {
+      setDiet(user.diet);
+      setCity(user.city);
+      setAllergens((user.allergens ?? []).join(', '));
+      setBudget(user.budget ? String(user.budget) : '');
+    }
+  }, [open, user]);
+
   if (!open || !user) return null;
+
+  function toggleAllergenChip(item: string) {
+    const parts = allergens
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    const next = parts.includes(item) ? parts.filter((p) => p !== item) : [...parts, item];
+    setAllergens(next.join(', '));
+  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -180,18 +300,23 @@ export function ProfileDrawer({
     }
   }
 
+  const activeList = allergens
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+
   return (
     <div className="drawer-backdrop" onClick={onClose}>
       <aside
         className="drawer"
         role="dialog"
-        aria-label="Edit Dietary Profile"
+        aria-label="Edit Dietary Guardrails"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="drawer-head">
           <div>
-            <div className="eyebrow">L1–L4 POLICY PROFILE</div>
-            <h2>Guardrail Settings</h2>
+            <div className="eyebrow">DETERMINISTIC POLICY PROFILE</div>
+            <h2>Dietary &amp; Budget Guardrails</h2>
           </div>
           <button type="button" className="icon-close" onClick={onClose} aria-label="Close">
             ×
@@ -200,7 +325,7 @@ export function ProfileDrawer({
 
         <form className="drawer-body" onSubmit={(e) => void handleSubmit(e)}>
           <div className="field-block">
-            <label htmlFor="prof-diet">DIET LADDER</label>
+            <label>Dietary Preference</label>
             <div className="seg-grid">
               {DIETS.map((d) => (
                 <button
@@ -209,14 +334,14 @@ export function ProfileDrawer({
                   className={`seg-btn ${diet === d ? 'active' : ''}`}
                   onClick={() => setDiet(d)}
                 >
-                  {d.toUpperCase()}
+                  {formatDietLabel(d)}
                 </button>
               ))}
             </div>
           </div>
 
           <div className="field-block">
-            <label htmlFor="prof-city">CITY</label>
+            <label htmlFor="prof-city">Delivery City</label>
             <select id="prof-city" value={city} onChange={(e) => setCity(e.target.value)}>
               {CITIES.map((c) => (
                 <option key={c} value={c}>
@@ -227,7 +352,19 @@ export function ProfileDrawer({
           </div>
 
           <div className="field-block">
-            <label htmlFor="prof-allergens">ALLERGENS (HINGLISH OK)</label>
+            <label htmlFor="prof-allergens">Allergens to Block (English or Hinglish)</label>
+            <div className="allergen-chip-row">
+              {COMMON_ALLERGENS.map((a) => (
+                <button
+                  key={a}
+                  type="button"
+                  className={`allergen-toggle ${activeList.includes(a) ? 'active' : ''}`}
+                  onClick={() => toggleAllergenChip(a)}
+                >
+                  {activeList.includes(a) ? `✓ No ${a}` : `+ ${a}`}
+                </button>
+              ))}
+            </div>
             <input
               id="prof-allergens"
               value={allergens}
@@ -235,12 +372,12 @@ export function ProfileDrawer({
               placeholder="e.g. moongphali, dairy, jhinga"
             />
             <span className="field-hint">
-              Canonicalised server-side before every search, cart add, preview, and place.
+              Enforced below the tool boundary on every search, menu load, cart add, and checkout.
             </span>
           </div>
 
           <div className="field-block">
-            <label htmlFor="prof-budget">BUDGET CAP (₹)</label>
+            <label htmlFor="prof-budget">Target Order Budget (₹)</label>
             <input
               id="prof-budget"
               type="number"
@@ -251,8 +388,8 @@ export function ProfileDrawer({
             />
           </div>
 
-          <button type="submit" className="btn-primary-offset full" disabled={saving}>
-            {saving ? 'SAVING…' : 'Save Policy Profile'}
+          <button type="submit" className="btn-primary full" disabled={saving}>
+            {saving ? 'Saving Guardrails…' : 'Save Guardrails'}
           </button>
         </form>
       </aside>
@@ -263,10 +400,16 @@ export function ProfileDrawer({
 export function AuthModal({
   open,
   onSuccess,
+  onContinueGuest,
+  launchingGuest = false,
+  isAlreadyGuest = false,
   onClose,
 }: {
   open: boolean;
   onSuccess: (token: string, user: UserProfile) => void;
+  onContinueGuest: () => void;
+  launchingGuest?: boolean;
+  isAlreadyGuest?: boolean;
   onClose: () => void;
 }) {
   const [mode, setMode] = useState<'login' | 'signup'>('login');
@@ -314,30 +457,35 @@ export function AuthModal({
       <div
         className="modal-card"
         role="dialog"
+        aria-modal="true"
         aria-label={mode === 'login' ? 'Sign In' : 'Create Account'}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-head">
-          <div className="tab-row">
+          <div className="tab-pill-group" role="tablist">
             <button
               type="button"
-              className={`tab-btn ${mode === 'login' ? 'active' : ''}`}
+              role="tab"
+              aria-selected={mode === 'login'}
+              className={`tab-pill ${mode === 'login' ? 'active' : ''}`}
               onClick={() => {
                 setMode('login');
                 setError('');
               }}
             >
-              SIGN IN
+              Sign In
             </button>
             <button
               type="button"
-              className={`tab-btn ${mode === 'signup' ? 'active' : ''}`}
+              role="tab"
+              aria-selected={mode === 'signup'}
+              className={`tab-pill ${mode === 'signup' ? 'active' : ''}`}
               onClick={() => {
                 setMode('signup');
                 setError('');
               }}
             >
-              CREATE ACCOUNT
+              Create Account
             </button>
           </div>
           <button type="button" className="icon-close" onClick={onClose} aria-label="Close">
@@ -345,62 +493,37 @@ export function AuthModal({
           </button>
         </div>
 
-        <form className="modal-body" onSubmit={(e) => void submit(e)}>
-          {error && <div className="alert-danger">{error}</div>}
-          {mode === 'signup' && (
-            <div className="field-block">
-              <label htmlFor="auth-name">NAME</label>
-              <input
-                id="auth-name"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="Aarav Sharma"
-                required
-              />
-            </div>
-          )}
-          <div className="field-block">
-            <label htmlFor="auth-email">EMAIL</label>
-            <input
-              id="auth-email"
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="you@example.com"
-              required
-            />
+        <div className="modal-body">
+          <div className="auth-hero">
+            <span className="brand-mini-badge">
+              <span className="brand-tg">TG</span> Twiggy // Genie
+            </span>
+            <h2>
+              {mode === 'login' ? 'Welcome back to Twiggy Genie' : 'Create your Twiggy Genie account'}
+            </h2>
+            <p>
+              Save your dietary guardrails, Hinglish allergen filters, delivery city, and order
+              history across sessions.
+            </p>
           </div>
-          <div className="field-block">
-            <label htmlFor="auth-pass">PASSWORD (8–128 chars)</label>
-            <input
-              id="auth-pass"
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="••••••••"
-              minLength={8}
-              required
-            />
-          </div>
-          {mode === 'signup' && (
-            <>
+
+          <form className="auth-form" onSubmit={(e) => void submit(e)}>
+            {error && <div className="alert-danger">{error}</div>}
+
+            {mode === 'signup' && (
               <div className="two-col">
                 <div className="field-block">
-                  <label htmlFor="auth-diet">DIET</label>
-                  <select
-                    id="auth-diet"
-                    value={diet}
-                    onChange={(e) => setDiet(e.target.value as Diet)}
-                  >
-                    {DIETS.map((d) => (
-                      <option key={d} value={d}>
-                        {d}
-                      </option>
-                    ))}
-                  </select>
+                  <label htmlFor="auth-name">Full Name</label>
+                  <input
+                    id="auth-name"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="Aarav Sharma"
+                    required
+                  />
                 </div>
                 <div className="field-block">
-                  <label htmlFor="auth-city">CITY</label>
+                  <label htmlFor="auth-city">Delivery City</label>
                   <select id="auth-city" value={city} onChange={(e) => setCity(e.target.value)}>
                     {CITIES.map((c) => (
                       <option key={c} value={c}>
@@ -410,29 +533,155 @@ export function AuthModal({
                   </select>
                 </div>
               </div>
-              <div className="field-block">
-                <label htmlFor="auth-allergens">ALLERGENS (optional)</label>
-                <input
-                  id="auth-allergens"
-                  value={allergens}
-                  onChange={(e) => setAllergens(e.target.value)}
-                  placeholder="moongphali, dairy"
-                />
-              </div>
-            </>
-          )}
-          <button type="submit" className="btn-primary-offset full" disabled={submitting}>
-            {submitting
-              ? 'HASHING (scrypt)…'
-              : mode === 'login'
-                ? 'Sign In →'
-                : 'Create Account →'}
-          </button>
-          <div className="field-hint">
-            Uses Node built-in <code>crypto.scrypt</code> (16 MiB, max 2 concurrent) + SHA-256
-            bearer tokens.
+            )}
+
+            <div className="field-block">
+              <label htmlFor="auth-email">Email Address</label>
+              <input
+                id="auth-email"
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@domain.in"
+                required
+              />
+            </div>
+
+            <div className="field-block">
+              <label htmlFor="auth-pass">Password (8+ characters)</label>
+              <input
+                id="auth-pass"
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="••••••••••••"
+                minLength={8}
+                required
+              />
+            </div>
+
+            {mode === 'signup' && (
+              <>
+                <div className="field-block">
+                  <label>Dietary Guardrail</label>
+                  <div className="seg-grid">
+                    {DIETS.map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        className={`seg-btn ${diet === d ? 'active' : ''}`}
+                        onClick={() => setDiet(d)}
+                      >
+                        {formatDietLabel(d)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="field-block">
+                  <label htmlFor="auth-allergens">Hinglish Allergens (optional)</label>
+                  <input
+                    id="auth-allergens"
+                    value={allergens}
+                    onChange={(e) => setAllergens(e.target.value)}
+                    placeholder="e.g. moongphali, dairy, jhinga"
+                  />
+                </div>
+              </>
+            )}
+
+            <button type="submit" className="btn-primary full" disabled={submitting}>
+              {submitting
+                ? 'Authenticating…'
+                : mode === 'login'
+                  ? 'Sign In to Twiggy Genie'
+                  : 'Create Account →'}
+            </button>
+          </form>
+
+          <div className="auth-divider">
+            <span>OR TEST INSTANTLY</span>
           </div>
-        </form>
+
+          <div className="guest-sandbox-card">
+            <div className="guest-sandbox-top">
+              <strong>Guest Sandbox Mode</strong>
+              <span className="token-24h-badge">24h Synthetic Bearer Token</span>
+            </div>
+            <p>
+              Explore all 120 restaurants, Hinglish chat, and deterministic MCP guardrails
+              immediately with zero signup.
+            </p>
+            <button
+              type="button"
+              className="btn-secondary full"
+              disabled={launchingGuest}
+              onClick={() => {
+                if (isAlreadyGuest) {
+                  onClose();
+                } else {
+                  onClose();
+                  onContinueGuest();
+                }
+              }}
+            >
+              {isAlreadyGuest
+                ? 'Continue Current Guest Sandbox'
+                : launchingGuest
+                  ? 'Starting Guest Sandbox…'
+                  : 'Continue as Guest Sandbox →'}
+            </button>
+          </div>
+
+          <div className="auth-foot-note">
+            Protected with <code>crypto.scrypt</code> password hashing &amp; server-side policy
+            enforcement.
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function ExitConfirmModal({
+  open,
+  itemCount,
+  subtotal,
+  onCancel,
+  onConfirmExit,
+}: {
+  open: boolean;
+  itemCount: number;
+  subtotal: number;
+  onCancel: () => void;
+  onConfirmExit: () => void;
+}) {
+  if (!open) return null;
+
+  return (
+    <div className="drawer-backdrop center" onClick={onCancel}>
+      <div
+        className="modal-card compact"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Exit workspace confirmation"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="modal-body">
+          <h2 className="confirm-title">Leave ordering workspace?</h2>
+          <p className="confirm-copy">
+            You currently have <strong>{itemCount} item{itemCount === 1 ? '' : 's'}</strong> (
+            <strong className="num">₹{subtotal}</strong>) in your cart. Exiting will end this
+            session view and take you back to the home screen.
+          </p>
+          <div className="confirm-actions">
+            <button type="button" className="btn-secondary" onClick={onCancel}>
+              Stay in Workspace
+            </button>
+            <button type="button" className="btn-danger" onClick={onConfirmExit}>
+              Exit to Home
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   );

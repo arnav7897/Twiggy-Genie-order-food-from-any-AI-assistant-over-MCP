@@ -32,24 +32,28 @@ export function DietMark({
       <span className={`fssai-box ${variant}`} aria-label={title}>
         {variant === 'nonveg' ? <span className="fssai-tri" /> : <span className="fssai-dot" />}
       </span>
-      {label && <span className="diet-mark-label">{variant === 'jain' ? 'JAIN' : variant.toUpperCase()}</span>}
+      {label && (
+        <span className="diet-mark-label">
+          {variant === 'jain' ? 'Jain' : variant === 'veg' ? 'Veg' : variant === 'egg' ? 'Egg' : 'Non-Veg'}
+        </span>
+      )}
     </span>
   );
 }
 
 const STEPS: Array<{ key: OrderRecord['state']; label: string }> = [
-  { key: 'PLACED', label: 'PLACED' },
-  { key: 'ACCEPTED', label: 'ACCEPTED' },
-  { key: 'PREPARING', label: 'PREPARING' },
-  { key: 'OUT_FOR_DELIVERY', label: 'DISPATCH' },
-  { key: 'DELIVERED', label: 'DELIVERED' },
+  { key: 'PLACED', label: 'Placed' },
+  { key: 'ACCEPTED', label: 'Accepted' },
+  { key: 'PREPARING', label: 'Preparing' },
+  { key: 'OUT_FOR_DELIVERY', label: 'On the way' },
+  { key: 'DELIVERED', label: 'Delivered' },
 ];
 
 export function OrderStepper({ state }: { state: OrderRecord['state'] }) {
   if (state === 'CANCELLED') {
     return (
       <div className="stepper-cancelled" role="status">
-        ORDER CANCELLED — ROW-LOCKED IDEMPOTENT OVERRIDE
+        Order Cancelled · Refund / Lock Released
       </div>
     );
   }
@@ -63,7 +67,7 @@ export function OrderStepper({ state }: { state: OrderRecord['state'] }) {
         const cls = i < activeIdx ? 'done' : i === activeIdx ? 'active' : 'pending';
         return (
           <li key={step.key} className={`step-node ${cls}`}>
-            <span className="step-sq" />
+            <span className="step-dot">{i < activeIdx ? '✓' : i + 1}</span>
             <span className="step-lbl">{step.label}</span>
           </li>
         );
