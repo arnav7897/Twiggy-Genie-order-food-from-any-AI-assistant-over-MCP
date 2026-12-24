@@ -8,7 +8,7 @@ import { ConfirmationService } from '../src/domain/confirmation.js';
 import { OrderService } from '../src/domain/orders.js';
 import { type LlmClient } from '../src/genie/llm.js';
 import { createInMemoryMcpClient } from '../src/genie/mcp-client.js';
-import { runGenieTurn, type GenieEvent } from '../src/genie/orchestrator.js';
+import { runGenieTurn, sanitizeSearchQuery, type GenieEvent } from '../src/genie/orchestrator.js';
 import { createEmptySession } from '../src/genie/state.js';
 import { loadEnv } from '../src/shared/env.js';
 
@@ -29,6 +29,15 @@ function makeStubLlm(jsonQueue: string[], narration = 'Here you go!'): LlmClient
     },
   };
 }
+
+describe('sanitizeSearchQuery', () => {
+  it('strips generic filler queries while preserving real dish or cuisine keywords', () => {
+    expect(sanitizeSearchQuery('top restaurants')).toBeUndefined();
+    expect(sanitizeSearchQuery('spicy veg food under 300')).toBeUndefined();
+    expect(sanitizeSearchQuery('spicy veg biryani')).toBe('biryani');
+    expect(sanitizeSearchQuery('masala dosa')).toBe('masala dosa');
+  });
+});
 
 describe.skipIf(!runIntegration)('Genie orchestrator + in-memory MCP client', () => {
   let db: Db;

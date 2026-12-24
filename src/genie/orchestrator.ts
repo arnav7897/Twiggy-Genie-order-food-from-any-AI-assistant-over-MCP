@@ -63,6 +63,64 @@ const LoopStepSchema = z.object({
   options: z.array(z.string()).max(3).optional(),
 });
 
+const GENERIC_SEARCH_TOKENS = new Set([
+  'top',
+  'best',
+  'good',
+  'popular',
+  'safe',
+  'open',
+  'nearby',
+  'all',
+  'show',
+  'find',
+  'order',
+  'get',
+  'me',
+  'some',
+  'something',
+  'anything',
+  'restaurants',
+  'restaurant',
+  'places',
+  'place',
+  'spots',
+  'spot',
+  'food',
+  'foods',
+  'options',
+  'dishes',
+  'dish',
+  'meals',
+  'meal',
+  'veg',
+  'vegetarian',
+  'nonveg',
+  'non-veg',
+  'jain',
+  'egg',
+  'eggetarian',
+  'spicy',
+  'teekha',
+  'mild',
+  'cheap',
+  'fast',
+  'quick',
+  'under',
+]);
+
+export function sanitizeSearchQuery(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const kept = raw
+    .trim()
+    .split(/\s+/)
+    .filter((tok) => {
+      const clean = tok.toLowerCase().replace(/[^a-z0-9-]/g, '');
+      return clean.length > 0 && !GENERIC_SEARCH_TOKENS.has(clean) && !/^\d+$/.test(clean);
+    });
+  return kept.length > 0 ? kept.join(' ') : undefined;
+}
+
 function extractExclusionsFromHints(hints: Hint[]): string[] {
   return hints.filter((h) => h.kind === 'exclude').map((h) => h.value);
 }
@@ -124,7 +182,7 @@ Rules:
 - Never rewrite user text. Use "hints" alongside the raw message.
 - Resolve Hinglish numerals ("do"=2, "char"=4, "teen"=3, "ek"=1) strictly from context. If ambiguous, set confidence < 0.8 and ask one short question with 2-3 options.
 - Action keys:
-  - search: {city?, cuisine?, query?, max_price?, max_spice?, max_eta_minutes?, exclude?: string[]}
+  - search: {city?, cuisine?, query?, max_price?, max_eta_minutes?, exclude?: string[]} (set query ONLY to a specific dish/cuisine noun like "biryani" or "dosa"; omit query for generic requests like "show top restaurants" or "spicy veg")
   - add_item: {dish_id?, quantity?, replace_cart?, exclude?: string[]}
   - set_quantity: {dish_id?, quantity}
   - remove_item: {dish_id?}
@@ -432,6 +490,12 @@ export async function runGenieTurn(userText: string, deps: GenieTurnDeps): Promi
     if (intent === 'search') {
       executedTool = 'search_restaurants';
       const args: Record<string, unknown> = { city: user.city, limit: 5, ...action };
+      const cleanedQuery = sanitizeSearchQuery(args.query);
+      if (cleanedQuery) {
+        args.query = cleanedQuery;
+      } else {
+        delete args.query;
+      }
       if (hintExcludes.length > 0) {
         const existing = Array.isArray(args.exclude) ? (args.exclude as string[]) : [];
         args.exclude = [...new Set([...existing, ...hintExcludes])];
@@ -551,8 +615,14 @@ export async function runGenieTurn(userText: string, deps: GenieTurnDeps): Promi
     }
 
     const args = { ...(s.args ?? {}) };
-    if (s.tool === 'search_restaurants' && args.city === undefined) {
-      args.city = user.city;
+    if (s.tool === 'search_restaurants') {
+      if (args.city === undefined) args.city = user.city;
+      const cleanedQuery = sanitizeSearchQuery(args.query);
+      if (cleanedQuery) {
+        args.query = cleanedQuery;
+      } else {
+        delete args.query;
+      }
     }
     const outcome = await callTool(s.tool, args);
     renderToolCard(s.tool, outcome);
