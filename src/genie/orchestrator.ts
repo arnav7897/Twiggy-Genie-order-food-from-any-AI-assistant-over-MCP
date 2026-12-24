@@ -10,6 +10,7 @@ import {
   type GenieSession,
   type GenieState,
 } from './state.js';
+import { buildTimeWeatherSuggestion, isOpenPrompt } from './suggestions.js';
 import { tagHints, type Hint } from './tagger/hinglish.js';
 
 export type GenieEvent =
@@ -309,6 +310,32 @@ export async function runGenieTurn(userText: string, deps: GenieTurnDeps): Promi
         return;
       }
     }
+  }
+
+  // 1b. Open-prompt time-of-day + weather suggestion fast path (Bonus 2, Policy Engine enforced)
+  if (isOpenPrompt(userText) && session.state === 'IDLE') {
+    const suggestion = await buildTimeWeatherSuggestion(user.city);
+    const outcome = await callTool('search_restaurants', {
+      city: user.city,
+      query: suggestion.query,
+      limit: 3,
+    });
+    renderToolCard('search_restaurants', outcome);
+    const list = (outcome.data.restaurants as unknown[]) ?? [];
+    if (list.length > 0) {
+      finishText(
+        `Since it's ${suggestion.reason}, here are top safe "${suggestion.query}" picks in ${user.city}.`,
+        'planner',
+      );
+      return;
+    }
+    const fallbackOutcome = await callTool('search_restaurants', { city: user.city, limit: 3 });
+    renderToolCard('search_restaurants', fallbackOutcome);
+    finishText(
+      `It's ${suggestion.reason}—here are the top safe spots open right now in ${user.city}.`,
+      'planner',
+    );
+    return;
   }
 
   // 2. Non-destructive Hinglish hint tagger (R1: original userText untouched)
