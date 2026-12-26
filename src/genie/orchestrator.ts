@@ -495,6 +495,27 @@ export async function runGenieTurn(userText: string, deps: GenieTurnDeps): Promi
     }
   }
 
+  // 1a. Direct preview-order fast path (issues cnf_* immediately without LLM calling view_cart)
+  if (/^(?:preview(?:\s+my)?\s+order|preview|checkout)$/i.test(userText.trim())) {
+    const outcome = await callTool('preview_order', {});
+    renderToolCard('preview_order', outcome);
+    if (outcome.isError) {
+      const err = outcome.data.error as { message?: string; hint?: string } | undefined;
+      finishText(`${err?.message ?? 'Could not preview your order.'} ${err?.hint ?? ''}`.trim(), 'router');
+      return;
+    }
+    const total = Number(outcome.data.total_payable ?? 0);
+    if (outcome.data.requires_high_value_ack) {
+      finishText(
+        `Your order total is ₹${total} (above ₹2,000). Review the preview and confirm twice to place it.`,
+        'router',
+      );
+      return;
+    }
+    finishText(`Order preview ready (₹${total} total). Confirm whenever you'd like to place it.`, 'router');
+    return;
+  }
+
   // 1a. Generic browse / reset-search fast path (never carries over old dish/cuisine filters from history)
   if (RESET_SEARCH_REGEX.test(userText.trim())) {
     const outcome = await callTool('search_restaurants', { city: user.city, limit: 5 });

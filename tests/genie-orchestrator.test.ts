@@ -339,6 +339,48 @@ describe.skipIf(!runIntegration)('Genie orchestrator + in-memory MCP client', ()
     expect(events.find((e) => e.type === 'done')?.route).toBe('planner');
   });
 
+  it('fast-paths "preview my order" directly to preview_order instead of view_cart', async () => {
+    const user = await newUser('veg');
+    const session = createEmptySession(user.id);
+    const events: GenieEvent[] = [];
+    const called: string[] = [];
+    const stubMcp = {
+      async callTool(name: string) {
+        called.push(name);
+        return {
+          isError: false,
+          data: {
+            confirmation_id: 'cnf_test123456',
+            total_payable: 400,
+            requires_high_value_ack: false,
+          },
+        };
+      },
+      async close() {},
+    };
+    const throwingLlm: LlmClient = {
+      async generateJson() {
+        throw new Error('should not call LLM on direct preview fast path');
+      },
+      async narrate() {
+        throw new Error('should not call LLM on direct preview fast path');
+      },
+    };
+
+    await runGenieTurn('preview my order', {
+      user,
+      session,
+      mcp: stubMcp,
+      llm: throwingLlm,
+      emit: (e) => events.push(e),
+    });
+
+    expect(called).toEqual(['preview_order']);
+    expect(session.state).toBe('PREVIEW');
+    expect(session.pendingConfirmationId).toBe('cnf_test123456');
+    expect(events.find((e) => e.type === 'card' && e.cardType === 'preview')).toBeDefined();
+  });
+
   it('executes planner search -> add -> preview -> Hinglish haan confirm -> cancel', async () => {
     const user = await newUser('veg');
     const session = createEmptySession(user.id);

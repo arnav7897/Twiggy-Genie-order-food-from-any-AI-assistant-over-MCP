@@ -2467,8 +2467,19 @@ pre {
 
 @media (max-width: 720px) {
   .tb-diet-strip,
-  .hide-xs {
+  .hide-xs,
+  .topbar-right > .tb-btn.ghost {
     display: none;
+  }
+
+  .topbar-inner {
+    padding: 0 12px;
+    gap: 8px;
+  }
+
+  .topbar-left,
+  .topbar-right {
+    gap: 8px;
   }
 
   .two-col {
