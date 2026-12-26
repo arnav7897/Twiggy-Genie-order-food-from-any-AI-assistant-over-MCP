@@ -1,57 +1,68 @@
 # Twiggy Genie
 
-Commerce API + stateless MCP server + Genie ordering agent for food delivery (120 restaurants, 3,000 dishes across 6 Indian cities). Correctness first, low latency second, sized for ~10 concurrent users in a single stateless Docker container on AWS.
+Commerce API + stateless MCP server + Genie ordering agent for food delivery (120 restaurants, 3,000 dishes across 6 Indian cities). Correctness first, low latency second, deployed live with **Vercel** (`web/`), **AWS EC2 `t3.small`** (`caddy`, `api`, `mcp`), and **Neon PostgreSQL**.
 
-## Quick Start
+## Live Deployment
+
+- **Web App (Vercel):** https://twiggy-genie-order-food-from-any-ai-three.vercel.app/
+- **REST API (EC2 + Caddy TLS):** https://13.233.116.130.nip.io
+- **MCP Endpoint (Streamable HTTP):** https://13.233.116.130.nip.io/mcp
+- **Health Check:** https://13.233.116.130.nip.io/healthz
+
+## Quick Start (Local)
 
 ```bash
+# Option A: Node dev server
 npm install
-cp .env.example .env          # set MCP_DEV_TOKEN for local Phase 0 testing
+cp .env.example .env          # set DATABASE_URL, TOKEN_PEPPER, GROQ_API_KEY, GEMINI_API_KEY
 npm run check                 # lint + typecheck + vitest
-npm run build && npm start    # serves /healthz and POST /mcp on :8080
-```
+npm run build && npm start    # serves /healthz, /api/*, and POST /mcp on :8080
 
-```bash
-# Verify health and Bearer-guarded /mcp
-curl -s http://localhost:8080/healthz
-curl -si -X POST http://localhost:8080/mcp -H 'content-type: application/json' -d '{}'
+# Option B: 3 local Docker containers (api:8080, mcp:8081, web:5173)
+docker compose -f compose.local.yaml up -d --build
 ```
 
 ## Architecture
 
 ```text
-+-------------------------------+      +------------------------------------------+
-| Genie Web App (React SPA)     |      | Any MCP Client                           |
-| chat SSE · tool trace · cart  |      | Claude · Cursor · Inspector · Eval tests |
-+---------------+---------------+      +--------------------+---------------------+
-                | /api/chat (SSE) + REST                    | POST /mcp (Bearer)
-                v                                           v
-+---------------------------------------------------------------------------------+
-| ONE Stateless Docker Container (EC2 t3.small · Node 22 · Express 5)             |
-|                                                                                 |
-|  +-----------------------+  +------------------------+  +--------------------+  |
-|  | Genie Orchestrator    |  | MCP Server (POST /mcp) |  | Commerce REST API  |  |
-|  | 1 Router (0 LLM)      |  | Stateless Streamable   |  | /api/auth, /cart,  |  |
-|  | 2 Hint tagger (R1)    |  | Bearer -> user_id      |  | /orders, /eval/tok |  |
-|  | 3 LLM #1 parse        |  | 8 typed Zod tools      |  | /healthz           |  |
-|  | 4 Binary handoff (R2) |  | JSON-RPC error mapper  |  | Lazy state (R4)    |  |
-|  +-----------+-----------+  +-----------+------------+  +---------+----------+  |
-|              | in-memory MCP            |                         |             |
-|              +------------------------->+<------------------------+             |
-|                                         v                                       |
-|  +---------------------------------------------------------------------------+  |
-|  | Domain Service + POLICY ENGINE (R5: all guardrails below tool boundary)   |  |
-|  | diet · allergen synonyms · exclude[] · budget · ₹2k ack · sanitiser · cnf |  |
-|  +-----------------------+-----------------------------+---------------------+  |
-|                          |                             |                        |
-|            +-------------+------------+     +----------+-----------+            |
-|            | In-memory Catalogue      |     | Amazon RDS Postgres  |            |
-|            | 120 restaurants · 3k dish|     | users·tokens·carts   |            |
-|            +--------------------------+     +----------------------+            |
-+---------------------------------------------------------------------------------+
++-----------------------------------+      +------------------------------------------+
+| Genie Web App (Vercel · web/)     |      | Any MCP Client                           |
+| chat SSE · tool trace · cart ·    |      | Claude · Cursor · Inspector · Eval tests |
+| /orders live tracking · 4-step    |      | (calls /mcp directly, bypasses Genie)    |
++-----------------+-----------------+      +--------------------+---------------------+
+                  | /api/* (REST + SSE)                         | POST /mcp (Bearer)
+                  v                                             v
++-------------------------------------------------------------------------------------+
+| AWS EC2 t3.small (ap-south-1) · Docker Compose                                      |
+|                                                                                     |
+|  +--------------------------- Caddy 2 (TLS · Auto HTTPS) ------------------------+  |
+|  |  13.233.116.130.nip.io  ·  flush_interval -1 (SSE)  ·  /mcp* -> mcp:8080      |  |
+|  +----------------------+----------------------------------+---------------------+  |
+|                         v                                  v                        |
+|  +--------------------------------------+  +-------------------------------------+  |
+|  | api container (SERVICE_MODE=api)     |  | mcp container (SERVICE_MODE=mcp)    |  |
+|  | Genie Orchestrator + REST API        |  | Stateless Streamable HTTP /mcp      |  |
+|  | 1 Router + fast paths (0 LLM)        |  | Bearer -> user_id                   |  |
+|  | 2 Hint tagger (R1, text untouched)   |  | 8 typed Zod tools                   |  |
+|  | 3 LLM #1 parse -> binary handoff (R2)|  | JSON-RPC + isError envelope         |  |
+|  +------------------+-------------------+  +------------------+------------------+  |
+|                     | in-memory MCP                           |                     |
+|                     +------------------------->+<-------------+                     |
+|                                                v                                    |
+|  +-------------------------------------------------------------------------------+  |
+|  | Domain Service + POLICY ENGINE (R5: all guardrails below tool boundary)       |  |
+|  | diet · allergen synonyms · exclude[] · budget · ₹2k ack · sanitiser · cnf_*   |  |
+|  +-----------------------+-----------------------------------+-------------------+  |
+|                          |                                   |                      |
+|            +-------------+------------+           +----------+-----------+          |
+|            | In-memory Catalogue      |           | Neon PostgreSQL      |          |
+|            | 120 restaurants · 3k dish|           | users·tokens·carts   |          |
+|            +--------------------------+           | confirmations·orders |          |
+|                                                   +----------------------+          |
++-------------------------------------------------------------------------------------+
 ```
 
-See [ARCHITECTURE.md](./ARCHITECTURE.md) for Mermaid diagrams, state machine, and concurrency details, and [docs/DATA_PROFILE.md](./docs/DATA_PROFILE.md) for dataset findings.
+See [ARCHITECTURE.md](./ARCHITECTURE.md) for Mermaid diagrams (high-level, user flow, Genie handoff, UML state machine, full sequence diagram, order simulator, confirmation gate, and ER schema) and [docs/DATA_PROFILE.md](./docs/DATA_PROFILE.md) for dataset findings.
 
 ## `/api/eval/token` Guide
 
@@ -59,13 +70,13 @@ Test harnesses mint a passwordless synthetic user and 256-bit Bearer token (stor
 
 ```bash
 # 1. Mint token (diets: veg | eggetarian | nonveg | jain; aliases non-veg/non_veg accepted)
-TOKEN=$(curl -s -X POST http://localhost:8080/api/eval/token \
+TOKEN=$(curl -s -X POST https://13.233.116.130.nip.io/api/eval/token \
   -H 'content-type: application/json' \
   -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":350}' \
   | jq -r '.token')
 
 # 2. Call /mcp directly (or paste Bearer token into MCP Inspector -> Streamable HTTP)
-curl -s -X POST http://localhost:8080/mcp \
+curl -s -X POST https://13.233.116.130.nip.io/mcp \
   -H "authorization: Bearer $TOKEN" \
   -H 'content-type: application/json' \
   -H 'accept: application/json, text/event-stream' \
@@ -76,20 +87,18 @@ curl -s -X POST http://localhost:8080/mcp \
 
 | Tool | Purpose | Key Guardrails |
 |---|---|---|
-| `search_restaurants` | Filter by city, cuisine, price, ETA, `exclude[]` | L1 diet/allergen filter, closed excluded (IST) |
+| `search_restaurants` | Filter by city, cuisine, price, ETA, `exclude[]` | L1 diet/allergen filter, closed excluded (IST), tokenized craving search |
 | `get_menu` | Filtered compact menu (limit ≤ 8) | L1 unsafe dishes hidden & counted, L5 sanitised |
-| `add_to_cart` | Add/update dish with `exclude[]`, `replace_cart` | L2 hard block (`ALLERGEN_CONFLICT`, `DIET_CONFLICT`) |
+| `add_to_cart` | Add/update dish with `exclude[]`, `replace_cart` | L2 hard block (`ALLERGEN_CONFLICT`, `DIET_CONFLICT` + safe alternatives) |
 | `view_cart` | Current single-restaurant cart + exclusions | Per-user isolation (`user_id`) |
-| `preview_order` | Re-validate cart, compute fees/total, issue `cnf_*` | L3 drift/budget warning, ₹2,000 flag |
-| `place_order` | Atomically consume `cnf_*` and create order | L4 single-use, 5-min TTL, ₹2,000 2nd ack |
+| `preview_order` | Re-validate cart, compute fees/total, issue `cnf_*` | L3 drift/budget warning, `> ₹2,000` flag |
+| `place_order` | Atomically consume `cnf_*` and create order | L4 single-use, 5-min TTL, `> ₹2,000` 2nd ack |
 | `track_order` | Pure-function state from timestamps (`computeState`) | User-scoped (`ORDER_NOT_FOUND` on foreign id) |
 | `cancel_order` | Row-locked cancel in `PLACED`/`ACCEPTED` only | Idempotent on repeat; `CANNOT_CANCEL` later |
 
-All 8 tools are live on `POST /mcp` (stateless Streamable HTTP with per-user Bearer auth and Policy Engine enforcement).
-
 ## Guardrails (5 Layers)
 
-- **L1 Search/Menu:** Unsafe dishes filtered out and reported as `hidden_by_profile`; closed restaurants excluded (IST clock + `is_open`).
+- **L1 Search/Menu:** Unsafe dishes filtered out and reported as `hidden_by_profile`; closed restaurants excluded (IST clock + `is_open`). REST `GET /api/restaurants/:id/menu` filters the full menu before applying `limit` so safe dishes past index 10 are never hidden.
 - **L2 Add to Cart:** Hard block with structured error code + 2–3 safe alternatives; missing allergen metadata treated as unsafe.
 - **L3 Preview Order:** Re-validates full cart against live profile, prices, and open status; warns on `OVER_BUDGET` (vs total payable incl. fees); flags `> ₹2,000`.
 - **L4 Place Order:** Atomic SQL `UPDATE ... WHERE state='ISSUED' AND not expired AND same user AND cart_hash`; requires `acknowledge_high_value=true` above ₹2,000.
@@ -97,7 +106,7 @@ All 8 tools are live on `POST /mcp` (stateless Streamable HTTP with per-user Bea
 
 ## Error Contract
 
-Every error returns a uniform envelope—never a stack trace and never HTTP 500 on bad input:
+Every error returns a uniform envelope (never a stack trace, never HTTP 500 on bad input):
 
 ```json
 {
@@ -111,7 +120,7 @@ Every error returns a uniform envelope—never a stack trace and never HTTP 500 
 }
 ```
 
-Protocol failures use JSON-RPC codes (`-32700` parse, `-32600` invalid request / 413 / 415, `-32601` unknown method, `-32602` invalid params); tool failures return MCP `isError: true` so calling models can recover.
+Protocol failures use JSON-RPC codes (`-32700` parse, `-32600` invalid request / `413` / `415`, `-32601` unknown method, `-32602` invalid params); tool failures return MCP `isError: true` so calling models can recover.
 
 ## Five Pre-Code Risk Fixes (R1–R5)
 
@@ -125,39 +134,45 @@ Protocol failures use JSON-RPC codes (`-32700` parse, `-32600` invalid request /
 
 ## Evaluation Results
 
-Measured locally against Neon PostgreSQL (`npm run eval` deterministic seeded mode; `npm run loadtest` real concurrent HTTP + MCP + scrypt):
+Measured via `npm run eval` against `data/raw/twiggy_genie_v1/intents.json` (deterministic mode), `npm run loadtest` (10 VUs + 6 concurrent signups), and live HTTPS probes:
 
-| Metric | Target | Baseline (Phase 4) | Final (Phase 4) |
-|---|---|---:|---:|
-| Task success (40 intents / hold-out 10) | Set from baseline | `40/40` (`10/10`) | `40/40` (`10/10`) |
-| Constraint violations (Genie + `/mcp`) | `0` | `3` *(T6–T8)* | **`0`** |
-| 15-task dual-door trap pack | `15/15` | `12/15` | **`15/15`** |
-| Route mix (planner share) | `≥ 70%` | `85.0%` (`34/6`) | `85.0%` (`34/6`) |
-| Eval latency (deterministic, no LLM RTT) | — | `1 ms / 5 ms` | `1 ms / 5 ms` |
-| 10-user load + 6 signups (50 orders) | `0 err, 0 dup, <1 GB` | — | **`0 err, 0 dup, 265 MB RSS`** (`p50 2.5s / p95 2.8s`) |
+| Metric | Target | Result |
+|---|---|---|
+| Task success (40 intents / hold-out 10) | Set from baseline | **`40/40`** (`10/10` hold-out) |
+| Constraint violations (Genie + `/mcp`) | `0` | **`0`** |
+| 15-task dual-door trap pack | `15/15` | **`15/15`** |
+| Route mix (planner share) | `≥ 70%` | **`85%`** (`34` planner / `6` loop) |
+| Route success | — | `34/34` planner · `6/6` loop |
+| Deterministic eval latency (`p50` / `p95`) | — | **`2 ms` / `8 ms`** |
+| Live HTTPS probe (EC2 + Caddy + Neon) | All green | **`27/27` passed** (`~90 MB` RSS) |
+| 10-user load + 6 signups (50 orders) | `0 err, 0 dup, <1 GB` | **`0 err, 0 dup, 265 MB RSS`** |
 
-**Phase 4 failure caught & fixed (`T6–T8`):** Genie's in-memory MCP client ([mcp-client.ts](./src/genie/mcp-client.ts)) bypassed `src/api/app.ts`'s pre-SDK Zod check, so bad `quantity` args (`"two"`, `9999`, `0`) returned plain SDK text instead of structured `INVALID_ARGUMENT` envelopes (`12/15` traps). Added `TOOL_SCHEMAS` + `validateToolArgs()` directly in `createInMemoryMcpClient().callTool()` so both doors match identically (`15/15`, `0` violations).
+**Failure caught & fixed (`T6–T8`):** Genie's in-memory MCP client ([mcp-client.ts](./src/genie/mcp-client.ts)) originally bypassed `src/api/app.ts`'s pre-SDK Zod check, returning plain SDK text on bad `quantity` args (`12/15` traps). Added `TOOL_SCHEMAS` + `validateToolArgs()` directly in `createInMemoryMcpClient().callTool()` so both doors match identically (`15/15`, `0` violations).
 
-## Git Workflow
+## Frontend Pages (`web/`)
 
-- **Branches:** `feature_<Number>_<Name_of_feature>` (e.g., `feature_0_foundations`).
-- **Commits:** Meaningful micro-commits prefixed with `(feature)`, `(fix)`, `(docs)`, `(test)`, `(chore)`, or `(refactor)`. Every commit passes `npm run check`.
+- `/` — Landing page with interactive order preview ticket, preset prompts, Guest Sandbox, Sign in, and MCP Setup.
+- `/login` & `/signup` — Auth modal with `crypto.scrypt` accounts + 24h Guest Sandbox entry.
+- `/genie` (`/chat`) — Streaming chat, tool status accordion, restaurant/menu cards with FSSAI marks, `Add` / `− 1 +` steppers, inline budget selector, docked Live Cart, and `preview_order` confirmation gate.
+- `/orders` & `/orders/:id` — Past orders and live SSE order lifecycle with `Cancel order` enabled in `PLACED`/`ACCEPTED`.
+- `/profile` — Diet, city (6 Indian cities), Hinglish allergen toggles, and budget cap.
+- `/mcp-setup` — Collapsed-by-default dark **MCP Trace & Setup** drawer with live tool call log + copyable Cursor, MCP Inspector, and Claude Desktop configs.
+- `? Tour` — Skippable 4-step interactive walkthrough persisted in `localStorage`.
 
 ## Deployment Notes (AWS EC2 + Vercel)
 
-- **Backend (AWS EC2 `t3.small`, `ap-south-1`):** `compose.yaml` runs `api` (`SERVICE_MODE=api`), `mcp` (`SERVICE_MODE=mcp`), and `caddy:2-alpine` terminating HTTPS on `13.233.116.130.nip.io` with `flush_interval -1` for SSE (CloudFront on hold; `SERVICE_MODE=all` also works as a single container). Reads `/home/ssm-user/twiggy/.env.runtime` (Neon PostgreSQL + secrets).
-- **Frontend (Vercel):** Deploy `web/` with Root Directory `web`, Framework `Vite`, and `VITE_API_BASE=https://13.233.116.130.nip.io` (CORS defaults allow `http://localhost:5173,https://*.vercel.app`).
+- **Backend (AWS EC2 `t3.small`, `ap-south-1`):** `compose.yaml` runs `api` (`SERVICE_MODE=api`), `mcp` (`SERVICE_MODE=mcp`), and `caddy:2-alpine` terminating HTTPS on `13.233.116.130.nip.io` with `flush_interval -1` for SSE. Reads `/home/ssm-user/twiggy/.env.runtime` (`DATABASE_URL` Neon, `TOKEN_PEPPER`, `GROQ_API_KEY`, `GEMINI_API_KEY`, `MCP_DEV_TOKEN`, `CORS_ORIGINS`).
+- **Frontend (Vercel):** Root Directory `web`, Framework `Vite`, single public env var `VITE_API_BASE=https://13.233.116.130.nip.io` (zero secrets in Vercel).
 - **LLM Gateway:** `groq` (`qwen/qwen3.8-27b`) → `gemini` (`gemini-3.8-flash`) → `openrouter` (`meta-llama/llama-3.2-3b-instruct:free`), semaphore `6`, `8 s` timeout, structured `[llm]` logs, hint-only fallback.
-- **Local Docker:** `docker compose -f compose.local.yaml up -d --build` runs 3 separate containers (`api:8080`, `mcp:8081`, `web:5173`).
-- **Cost & Budget:** EC2 `t3.small` (~$15–20/mo) + public IPv4 (~$3.60/mo), Neon free tier. Configure AWS Budgets viewing **credits excluded**; Free plan credits expire at 6 months or exhaustion.
+- **Git Workflow:** Feature branches `feature_<Number>_<Name>`, micro-commits prefixed with `(feature)`, `(fix)`, `(docs)`, `(test)`, `(chore)`, or `(refactor)`.
 
 ## Phase Status
 
 | Phase | Scope | Status |
 |---|---|---|
 | **0** | Foundations, dataset profile, R1/R2/R5 stubs, stateless `/mcp`, CI, Docker | Done |
-| **1** | Seed + injection rewrite, scrypt auth, Commerce REST API, lazy simulator | Done (Neon verified) |
-| **2** | Policy Engine, 8 MCP tools, confirmation gate, conformance suite | Done (`35` neg, `200` fuzz, `0` 500s) |
-| **3** | Genie orchestrator (Groq → Gemini → OpenRouter) + React SPA (`web/`) | Done (Vercel-ready + EC2 Caddy) |
-| **4** | Eval harness (40 intents + 15 traps), 10-user load + signup burst | Done (`0` violations, `265 MB` RSS) |
-| **5** | Bonus 1 (8 Hinglish intents), Bonus 2 (IST + Open-Meteo), final docs | Done locally · Ready for single EC2 deploy |
+| **1** | Seed + injection rewrite, scrypt auth, Commerce REST API, lazy simulator | Done |
+| **2** | Policy Engine, 8 MCP tools, confirmation gate, conformance suite | Done (`200` fuzz, `0` 500s) |
+| **3** | Genie orchestrator (Groq → Gemini → OpenRouter) + React SPA (`web/`) | Live (Vercel + EC2) |
+| **4** | Eval harness (40 intents + 15 traps), 10-user load + signup burst | Done (`40/40`, `0` violations) |
+| **5** | Bonus 1 (Hinglish), Bonus 2 (IST + Open-Meteo), unslop UI, live deploy | **Live** |
